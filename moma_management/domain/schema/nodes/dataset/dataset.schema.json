@@ -97,6 +97,22 @@
                 "archivedAt": {
                     "type": "string",
                     "description": "Storage location of the archived dataset (e.g. S3 URI)"
+                },
+                "contentSizeBytes": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Total size in bytes of the dataset's file distributions; absent when no file has a size"
+                },
+                "encodingFormats": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "uniqueItems": true,
+                    "description": "Distinct MIME types of the dataset's file distributions; absent when the dataset has no files"
                 }
             },
             "unevaluatedProperties": true

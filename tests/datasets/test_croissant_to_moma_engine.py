@@ -297,6 +297,8 @@ _CONTEXT_TERM_DATASET_ATTRIBUTES = {
     "doi": "10.1234/abcd",
     "uploadedBy": "ADMIN",
     "archivedAt": "s3://bucket/ds-1",
+    "contentSizeBytes": 48213337,
+    "encodingFormats": ["text/csv", "application/pdf"],
 }
 
 
