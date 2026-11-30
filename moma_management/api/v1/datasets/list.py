@@ -45,6 +45,10 @@ def _dataset_filters(
         default=None, description="Filter datasets uploaded by this user id (exact match)."),
     fieldsOfScience: List[str] = Query(
         default=[], description="Filter datasets having at least one of these fields of science (case-insensitive)."),
+    minSizeBytes: int = Query(
+        default=None, ge=0, description="Inclusive lower bound on `contentSizeBytes`. Datasets without a size never match."),
+    maxSizeBytes: int = Query(
+        default=None, ge=0, description="Inclusive upper bound on `contentSizeBytes`. Datasets without a size never match."),
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)."),
     pageSize: int = Query(default=25, ge=1, le=100,
                           description="Number of results per page (1–100)."),
@@ -63,6 +67,8 @@ def _dataset_filters(
         license=license,
         uploadedBy=uploadedBy,
         fieldsOfScience=fieldsOfScience,
+        minSizeBytes=minSizeBytes,
+        maxSizeBytes=maxSizeBytes,
         page=page,
         pageSize=pageSize,
     )

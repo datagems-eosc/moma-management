@@ -300,6 +300,8 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
             AND ($status IS NULL OR {alias}.status = $status)
             AND ($license IS NULL OR toLower({alias}.license) CONTAINS $license)
             AND ($uploadedBy IS NULL OR {alias}.uploadedBy = $uploadedBy)
+            AND ($minSizeBytes IS NULL OR {alias}.contentSizeBytes >= $minSizeBytes)
+            AND ($maxSizeBytes IS NULL OR {alias}.contentSizeBytes <= $maxSizeBytes)
             AND (
                 $fieldsOfScience = []
                 OR ANY(f IN {alias}.fieldOfScience WHERE toLower(f) IN $fieldsOfScience)
@@ -322,6 +324,8 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
                 like=like_query,
                 license=(criteria.license or "").strip().lower() or None,
                 uploadedBy=criteria.uploadedBy,
+                minSizeBytes=criteria.minSizeBytes,
+                maxSizeBytes=criteria.maxSizeBytes,
                 fieldsOfScience=[f.lower() for f in criteria.fieldsOfScience],
                 nodeLabels=node_labels,
                 mimeTypeValues=mime_type_values,

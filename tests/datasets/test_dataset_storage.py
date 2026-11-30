@@ -552,20 +552,21 @@ class TestListMethod:
 
 
 # ---------------------------------------------------------------------------
-# Metadata search: like / license / uploadedBy / fieldsOfScience
+# Metadata search: like / license / uploadedBy / fieldsOfScience / size
 # --------------
 # ds-alpha  name="Climate Observations"  headline="Daily weather stations"
 #           keywords=[meteorology, temperature]  license=CC-BY-4.0
-#           uploadedBy=user-1
+#           uploadedBy=user-1  contentSizeBytes=50 MB
 #           fieldOfScience=[Earth sciences]  datePublished=2024-01-15
 #           description mentions "Europe"
 # ds-beta   name="Genome Atlas"  headline="Human genomics reference"
 #           keywords=[biology, dna]  license=MIT  uploadedBy=user-2
+#           contentSizeBytes=200 MB
 #           fieldOfScience=[Biological sciences, Health sciences]
 #           datePublished=2024-06-01
 #           description mentions "climate" and "C++"
 # ds-gamma  name="Ocean Climatology"  (no headline, keywords, license,
-#           uploadedBy nor fieldOfScience)  datePublished=2025-03-01
+#           uploadedBy, fieldOfScience nor size)  datePublished=2025-03-01
 #           description mentions "climates"
 # ---------------------------------------------------------------------------
 
@@ -600,6 +601,7 @@ async def search_repository(
                 keywords=["meteorology", "temperature"],
                 license="CC-BY-4.0",
                 uploadedBy="user-1",
+                contentSizeBytes=50_000_000,
                 fieldOfScience=["Earth sciences"],
                 datePublished="2024-01-15",
                 status="ready",
@@ -612,6 +614,7 @@ async def search_repository(
                 keywords=["biology", "dna"],
                 license="MIT",
                 uploadedBy="user-2",
+                contentSizeBytes=200_000_000,
                 fieldOfScience=["Biological sciences", "Health sciences"],
                 datePublished="2024-06-01",
                 status="ready",
@@ -829,6 +832,20 @@ class TestMetadataSearch:
     async def test_field_of_science_is_not_a_substring_match(self, search_repository):
         result = await _list(search_repository, fieldsOfScience=["sciences"])
         assert result["total"] == 0
+
+    # -- size ----------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bounds, expected", [
+        ({"maxSizeBytes": 100_000_000}, {DS_ALPHA_ID}),
+        ({"minSizeBytes": 100_000_000}, {DS_BETA_ID}),
+        # Bounds are inclusive.
+        ({"minSizeBytes": 50_000_000, "maxSizeBytes": 50_000_000}, {DS_ALPHA_ID}),
+    ])
+    async def test_size_bounds(self, search_repository, bounds, expected):
+        """ds-gamma has no size, so no size bound ever returns it."""
+        result = await _list(search_repository, **bounds)
+        assert set(self._ids(result)) == expected
 
     @pytest.mark.asyncio
     async def test_all_metadata_filters_combined(self, search_repository):

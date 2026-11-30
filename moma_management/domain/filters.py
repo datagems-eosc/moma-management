@@ -117,6 +117,8 @@ class DatasetFilter(BaseModel):
     license: Optional[str] = None
     uploadedBy: Optional[str] = None
     fieldsOfScience: List[str] = Field(default_factory=list)
+    minSizeBytes: Optional[int] = None
+    maxSizeBytes: Optional[int] = None
     page:     int = Field(default=1,  ge=1)
     pageSize: int = Field(default=10, ge=1, le=100)
 
