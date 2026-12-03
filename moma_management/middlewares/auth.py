@@ -1,17 +1,38 @@
+"""Authentication and authorization, as FastAPI dependencies.
+
+Three steps, each written once:
+
+1. ``get_caller``: who is calling. Checks the bearer token and reads the
+   caller's realm roles from it (``realm_access.roles``; the gateway's
+   ``GLOBAL_*`` roles are the same list).
+2. ``DatasetService.dataset_ids_of``: which stored datasets a resource touches.
+3. ``require_grant``: may the caller act on those datasets. Admin, curator
+   and system pass; anyone else needs the ``dg_ds-*`` grant from the gateway.
+
+The ``*_access`` dependencies below only wire these steps to a kind of
+resource. Leaving ``OIDC_ISSUER`` unset turns all checks off; leaving
+``PERMISSIONS_GATEWAY_URL`` unset turns off everything but the token check.
+"""
 import logging
 from contextlib import contextmanager
-from enum import Enum
-from typing import AsyncGenerator, List, Optional
+from dataclasses import dataclass
 
 import requests
 import structlog
-from fastapi import Depends, Request
+from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 
+from moma_management.di import (
+    get_ap_service,
+    get_authentication_service,
+    get_authorization_service,
+    get_dataset_relationship_service,
+    get_dataset_service,
+)
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
-from moma_management.domain.filters import DatasetFilter, DatasetProperty
+from moma_management.domain.exceptions import NotFoundError
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.errors import ApiError, upstream_causes
 from moma_management.services.analytical_pattern import AnalyticalPatternService
@@ -20,7 +41,6 @@ from moma_management.services.authorization import (
     DatagemsAuthorizationService,
     DatasetRole,
     GatewayError,
-    RealmRole,
     UserError,
 )
 from moma_management.services.dataset import DatasetService
@@ -30,24 +50,36 @@ logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
-# Keycloak realm roles (token claim ``realm_access.roles``) that let a caller
-# use the platform at all. The gateway exposes the same roles with a GLOBAL_ prefix.
-PLATFORM_ROLES = {r.value.removeprefix("GLOBAL_") for r in RealmRole}
+# Realm roles. Privileged callers pass every dataset check.
+PRIVILEGED = frozenset({"dg_admin", "dg_dataset-curator", "dg_system"})
+CREATORS = frozenset({"dg_admin", "dg_dataset-uploader", "dg_system"})
+PLATFORM_ROLES = PRIVILEGED | CREATORS | {"dg_user"}
 
 
-def _authenticate(
-    credentials: HTTPAuthorizationCredentials | None,
-    authentication: Authentication,
-) -> tuple[str, dict]:
-    """Validate bearer credentials and return (raw_token, JWT claims).
+@dataclass(frozen=True)
+class Caller:
+    """The authenticated caller. ``token`` is None when authentication is off."""
+    token: str | None
+    roles: frozenset[str]
 
-    Raises 401 on an invalid token, 403 when the token carries no DataGEMS realm role.
-    """
+    @property
+    def privileged(self) -> bool:
+        return bool(self.roles & PRIVILEGED)
+
+
+# async: a plain def runs in a worker thread, and the log context it binds
+# (UserId, ClientId) would not reach the rest of the request.
+async def get_caller(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    authentication: Authentication | None = Depends(get_authentication_service),
+) -> Caller:
+    """Check the bearer token: 401 if missing or invalid, 403 without a DataGEMS role."""
+    if authentication is None:
+        return Caller(token=None, roles=PLATFORM_ROLES)
     if credentials is None:
         raise ApiError(401, "UNAUTHENTICATED", "Not authenticated")
-    token = credentials.credentials
     try:
-        claims = authentication.validate(token)
+        claims = authentication.validate(credentials.credentials)
     except JWTError as exc:
         logger.warning("JWT validation failed: %s", exc)
         raise ApiError(401, "INVALID_TOKEN", "Invalid or expired token")
@@ -62,21 +94,11 @@ def _authenticate(
         raise ApiError(401, "INVALID_TOKEN", "Token validation failed")
 
     structlog.contextvars.bind_contextvars(
-        UserId=claims.get("sub", ""),
-        ClientId=claims.get("azp", ""),
-    )
-    if not PLATFORM_ROLES.intersection(claims.get("realm_access", {}).get("roles", [])):
+        UserId=claims.get("sub", ""), ClientId=claims.get("azp", ""))
+    roles = frozenset((claims.get("realm_access") or {}).get("roles") or [])
+    if not roles & PLATFORM_ROLES:
         raise ApiError(403, "NO_PLATFORM_ROLE", "Forbidden: no DataGEMS role")
-    return token, claims
-
-
-def _exchange(authentication: Authentication, token: str) -> str:
-    """Exchange *token* for a dg-app-api scoped token. Raises 502 on failure."""
-    try:
-        return authentication.exchange_token(token)
-    except Exception:
-        logger.exception("Token exchange failed")
-        raise ApiError(502, "TOKEN_EXCHANGE_FAILED", "Token exchange failed", "system")
+    return Caller(token=credentials.credentials, roles=roles)
 
 
 @contextmanager
@@ -96,398 +118,167 @@ def _gateway_errors():
             "The permission check failed: the platform gateway is unreachable.", "system")
 
 
-def require_authentication():
-    """Validate the caller's bearer token without enforcing any RBAC role.
-
-    Returns the JWT claims dict when authentication is enabled, ``None`` when
-    it is disabled (``OIDC_ISSUER`` not set).
-    """
-    from moma_management.di import get_authentication_service
-
-    async def _check(
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            bearer_scheme),
-        authentication: Optional[Authentication] = Depends(
-            get_authentication_service),
-    ) -> dict | None:
-        if authentication is None:
-            return None
-        _, user = _authenticate(credentials, authentication)
-        return user
-
-    return _check
+def _checks_off(caller: Caller, authz: DatagemsAuthorizationService | None) -> bool:
+    return caller.token is None or authz is None
 
 
-class IdType(str, Enum):
-    """Describes what kind of resource the ``id`` path parameter refers to."""
-    Dataset = "Dataset"
-    Node = "Node"
-    AP = "AP"
-    Relationship = "Relationship"
+_FORBIDDEN = "Forbidden: insufficient permissions on the dataset(s) involved."
 
 
-def require_permission(
-    action: DatasetRole,
+async def require_grant(
+    caller: Caller,
+    authz: DatagemsAuthorizationService,
+    level: DatasetRole,
+    dataset_ids: list[str],
     *,
-    id_type: IdType = IdType.Dataset,
-    require_all: bool = False,
-    param_name: str = "id",
-    admin_only_if_no_inputs: bool = False,
-):
-    """Validate the caller's token and enforce *action*.
-
-    ``id_type=IdType.Dataset`` (default): the ``id`` path parameter is a
-    dataset ID and is passed directly to the permissions gateway.  A missing ID
-    is only acceptable for ``DatasetRole.CREATE``.
-
-    ``id_type=IdType.Node``: the ``id`` path parameter is a node ID.  The
-    parent dataset(s) are resolved first via a subgraph lookup, and the caller
-    must hold *action* on at least one of them.  404 (rather than 403) is
-    returned on denial to avoid leaking whether the node lives in an
-    inaccessible dataset.
-
-    ``id_type=IdType.AP``: the ``id`` path parameter is an AnalyticalPattern
-    root node ID.  The parent dataset(s) are resolved via the AP's ``input``
-    edges, and the caller must hold *action* on at least one of them.
-
-    ``id_type=IdType.Relationship``: the ``id`` path parameter is a
-    DatasetRelationship root node ID.  The two datasets it links are
-    resolved via its ``HAS_TARGET`` edges.
-
-    ``require_all``: when ``True``, the caller must hold *action* on **all**
-    resolved datasets, not just one.
-
-    ``admin_only_if_no_inputs``: an AP without ``input`` edges has no dataset
-    to check, so anyone may access it by default. When ``True`` (for writes),
-    only admin/curator/system may.
-    """
-    from moma_management.di import (
-        get_ap_service,
-        get_authorization_service,
-        get_dataset_relationship_service,
-        get_dataset_service,
-    )
-
-    async def _check(
-        request: Request,
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            bearer_scheme),
-        user: dict | None = Depends(require_authentication()),
-        authorization: Optional[DatagemsAuthorizationService] = Depends(
-            get_authorization_service
-        ),
-        dataset_svc: DatasetService = Depends(get_dataset_service),
-        ap_svc: AnalyticalPatternService = Depends(get_ap_service),
-        relationship_svc: DatasetRelationshipService = Depends(
-            get_dataset_relationship_service),
-    ) -> dict | None:
-
-        # Auth disabled -> Skip
-        if user is None:
-            return None
-
-        # Safe: require_authentication() already validated credentials, so
-        # credentials is non-None here.
-        token = credentials.credentials
-
-        # Authorization disabled -> Skip grants
-        if authorization is None:
-            return user
-
-        # Now, we have to know if the user can perform the requested action.
-        # A permission can be either asked for datasets or nodes within datasets
-        path_id = request.path_params.get(param_name)
-        dataset_ids = []
-        match id_type:
-            # For nodes, we needs to check the dataset they belongs to
-            case IdType.Node:
-                result = await dataset_svc.list(DatasetFilter(
-                    nodeIds=[path_id], properties=[DatasetProperty.ID]))
-                dataset_ids = [
-                    n.id
-                    for d in result.get("datasets", [])
-                    for n in d.nodes
-                    if "sc:Dataset" in n.labels
-                ]
-                if not dataset_ids:
-                    raise ApiError(404, "NOT_FOUND", f"Node '{path_id}' not found.")
-
-            # For dataset, we can retrieve the ID from the request path.
-            # The only exception is for dataset creation
-            case IdType.Dataset:
-                if not path_id and action != DatasetRole.CREATE:
-                    raise ValueError("Dataset ID not found in path parameters")
-                dataset_ids = [path_id] if path_id else []
-
-            # For APs, resolve parent datasets via the AP's input edges.
-            # Returns 404 to prevent enumeration of inaccessible APs.
-            case IdType.AP:
-                # NotFoundError -> 404 via app handler
-                ap_result = await ap_svc.get(path_id)
-                input_node_ids = [
-                    str(e.to)
-                    for e in (ap_result.edges or [])
-                    if EdgeLabel.input in e.labels
-                ]
-                if not input_node_ids:
-                    # No dataset to check. Reads are open; for writes,
-                    # dataset_ids stays empty so only the realm roles below pass.
-                    if not admin_only_if_no_inputs:
-                        return user
-                else:
-                    result = await dataset_svc.list(DatasetFilter(
-                        nodeIds=input_node_ids, properties=[DatasetProperty.ID]))
-                    dataset_ids = [
-                        str(n.id)
-                        for d in result.get("datasets", [])
-                        for n in d.nodes
-                        if "sc:Dataset" in n.labels
-                    ]
-                    if not dataset_ids:
-                        raise ApiError(404, "NOT_FOUND", f"AnalyticalPattern '{path_id}' not found.")
-
-            # For Relationships, resolve the two linked datasets via the
-            # relationship's HAS_TARGET edges. NotFoundError -> 404 via app handler.
-            case IdType.Relationship:
-                relationship_result = await relationship_svc.get(path_id)
-                dataset_ids = list(relationship_result.target_dataset_ids)
-
-            case _:
-                raise ValueError("Wrong auth type")
-
-        # Now, we query the authorization gateway to make sure the user has the correct permission
-        # on the requested datasets
-
-        # NOTE: This is kept but commented out in case we have to do the token exchange again
-        # gw_token = _exchange(authentication, token)
-        with _gateway_errors():
-            # Short-circuit: if user holds admin/curator/system realm role,
-            # they have permission on all datasets — skip per-dataset checks.
-            if await authorization.has_realm_roles(
-                token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
-            ):
-                return user
-
-            # NOTE: This consider that having acess to ONE dataset is enough to access the node, even if it belongs to other datasets.
-            # For now I don't know if it's possible to have a node belonging to multiple datasets, but if it is the case,
-            # we might want to enforce permissions on ALL parent datasets instead of just one, at least for non-idempotent actions
-            #
-            # Realm roles were already checked above, so call has_dataset_grant
-            # directly to avoid a redundant HTTP round-trip.
-
-            # No dataset resolved => nothing to grant on. Guard explicitly:
-            # all([]) is True, which would otherwise grant access.
-            if not dataset_ids:
-                raise ApiError(403, "FORBIDDEN", "Forbidden: insufficient permissions or not a dataset id")
-
-            check = all if require_all else any
-            results = [await authorization.has_dataset_grant(token, action, ds_id)
-                       for ds_id in dataset_ids]
-            allowed = check(results)
-
-        if not allowed:
-            raise ApiError(403, "FORBIDDEN", "Forbidden: insufficient permissions or not a dataset id")
-
-        return user
-
-    return _check
+    every: bool = True,
+) -> None:
+    """403 unless the caller is privileged or holds *level* on every (or, with
+    ``every=False``, any) dataset. No dataset means only privileged callers pass."""
+    if caller.privileged:
+        return
+    if not dataset_ids:
+        raise ApiError(403, "FORBIDDEN", _FORBIDDEN)
+    with _gateway_errors():
+        grants = [await authz.has_dataset_grant(caller.token, level, ds_id)
+                  for ds_id in dataset_ids]
+    if not (all if every else any)(grants):
+        raise ApiError(403, "FORBIDDEN", _FORBIDDEN)
 
 
-def require_browse_for_ap_creation():
-    """Check that the caller can BROWSE each dataset referenced by the new AP's input edges.
+# ---------------------------------------------------------------------------
+# Dependencies used by the endpoints
+# ---------------------------------------------------------------------------
 
-    This differs from ``require_permission`` in that the dataset IDs are
-    derived from the request *body* (the AP's ``input`` edges) rather than
-    a path parameter.
-    """
-    from moma_management.di import (
-        get_authentication_service,
-        get_authorization_service,
-        get_dataset_service,
-    )
+def require_privileged(
+    caller: Caller = Depends(get_caller),
+    authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+) -> None:
+    """Only admin, curator and system."""
+    if not _checks_off(caller, authz) and not caller.privileged:
+        raise ApiError(403, "FORBIDDEN", "Forbidden: admin role required.")
 
-    async def _check(
-        candidate: AnalyticalPattern,
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            bearer_scheme),
-        authentication: Optional[Authentication] = Depends(
-            get_authentication_service),
-        authorization: Optional[DatagemsAuthorizationService] = Depends(
-            get_authorization_service
-        ),
-        dataset_svc: DatasetService = Depends(get_dataset_service),
-    ) -> dict | None:
-        if authentication is None:
-            return None
 
-        token, user = _authenticate(credentials, authentication)
+async def browseable_dataset_ids(
+    caller: Caller = Depends(get_caller),
+    authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+) -> list[str] | None:
+    """Datasets the caller may browse, for filtering lists. None means all of them."""
+    if _checks_off(caller, authz) or caller.privileged:
+        return None
+    with _gateway_errors():
+        return await authz.get_browseable_dataset_ids(caller.token)
 
-        if authorization is None:
-            return user
 
-        input_node_ids = [
-            str(e.to)
-            for e in (candidate.edges or [])
-            if EdgeLabel.input in e.labels
-        ]
-        if not input_node_ids:
-            # No input references → no dataset constraint, grant access
-            return user
+def dataset_access(level: DatasetRole):
+    """*level* on the dataset ``{id}``."""
+    async def check(
+        id: str,
+        caller: Caller = Depends(get_caller),
+        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+    ) -> None:
+        if not _checks_off(caller, authz):
+            await require_grant(caller, authz, level, [id])
+    return check
 
-        result = await dataset_svc.list(DatasetFilter(
-            nodeIds=input_node_ids, properties=[DatasetProperty.ID]))
-        dataset_ids = [
-            str(n.id)
-            for d in result.get("datasets", [])
-            for n in d.nodes
-            if "sc:Dataset" in n.labels
-        ]
+
+def node_access(level: DatasetRole):
+    """*level* on a dataset holding the node ``{id}``; 404 if no dataset holds it."""
+    async def check(
+        id: str,
+        caller: Caller = Depends(get_caller),
+        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+        datasets: DatasetService = Depends(get_dataset_service),
+    ) -> None:
+        if _checks_off(caller, authz):
+            return
+        dataset_ids = await datasets.dataset_ids_of([id])
         if not dataset_ids:
-            raise ApiError(404, "NOT_FOUND", "Referenced input dataset(s) not found.")
-
-        with _gateway_errors():
-            if await authorization.has_realm_roles(
-                token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
-            ):
-                return user
-
-            # Realm roles already checked above — use has_dataset_grant
-            # directly to avoid a redundant HTTP round-trip.
-            results = [await authorization.has_dataset_grant(
-                token, DatasetRole.BROWSE, ds_id)
-                for ds_id in dataset_ids]
-            allowed = all(results)
-
-        if not allowed:
-            raise ApiError(403, "FORBIDDEN", "Forbidden: cannot browse referenced dataset.")
-        return user
-
-    return _check
+            raise NotFoundError(f"Node '{id}' not found.")
+        await require_grant(caller, authz, level, dataset_ids, every=False)
+    return check
 
 
-def require_dataset_write(get_dataset):
-    """Check the caller may store the dataset returned by the *get_dataset* dependency.
+def relationship_access(level: DatasetRole):
+    """*level* on both datasets the relationship ``{id}`` links."""
+    async def check(
+        id: str,
+        caller: Caller = Depends(get_caller),
+        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+        relationships: DatasetRelationshipService = Depends(get_dataset_relationship_service),
+    ) -> None:
+        if not _checks_off(caller, authz):
+            relationship = await relationships.get(id)  # 404 if missing
+            await require_grant(caller, authz, level, list(relationship.target_dataset_ids))
+    return check
 
-    Storing upserts nodes by id, so a payload can overwrite existing datasets.
-    A payload touching no existing dataset needs ``CREATE`` (admin, uploader or
-    system). Otherwise the caller needs ``dg_ds-edit`` on every dataset it
-    touches, or the admin, curator or system role.
+
+def _input_node_ids(ap: AnalyticalPattern) -> list[str]:
+    return [str(e.to) for e in (ap.edges or []) if EdgeLabel.input in e.labels]
+
+
+def ap_access(level: DatasetRole, *, every: bool = False, open_without_inputs: bool = True):
+    """*level* on the datasets of the AP ``{id}``'s inputs.
+
+    An AP without inputs has no dataset to check: it is open to every caller
+    when *open_without_inputs*, otherwise only to privileged callers.
     """
-    from moma_management.di import get_authorization_service, get_dataset_service
+    async def check(
+        id: str,
+        caller: Caller = Depends(get_caller),
+        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+        aps: AnalyticalPatternService = Depends(get_ap_service),
+        datasets: DatasetService = Depends(get_dataset_service),
+    ) -> None:
+        if _checks_off(caller, authz):
+            return
+        inputs = _input_node_ids(await aps.get(id))  # 404 if missing
+        if not inputs:
+            if not open_without_inputs:
+                await require_grant(caller, authz, level, [])
+            return
+        dataset_ids = await datasets.dataset_ids_of(inputs)
+        if not dataset_ids:
+            raise NotFoundError(f"AnalyticalPattern '{id}' not found.")
+        await require_grant(caller, authz, level, dataset_ids, every=every)
+    return check
 
-    async def _check(
-        # Authenticate before resolving (e.g. converting) the payload.
-        user: dict | None = Depends(require_authentication()),
+
+async def ap_create_access(
+    candidate: AnalyticalPattern,
+    caller: Caller = Depends(get_caller),
+    authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+    datasets: DatasetService = Depends(get_dataset_service),
+) -> None:
+    """Browse on every dataset the new AP's inputs come from."""
+    inputs = _input_node_ids(candidate)
+    if _checks_off(caller, authz) or not inputs:
+        return
+    dataset_ids = await datasets.dataset_ids_of(inputs)
+    if not dataset_ids:
+        raise NotFoundError("Referenced input dataset(s) not found.")
+    await require_grant(caller, authz, DatasetRole.BROWSE, dataset_ids)
+
+
+def dataset_write_access(get_dataset):
+    """May the caller store the dataset given by the *get_dataset* dependency.
+
+    Storing upserts nodes by id, so a payload can overwrite stored datasets:
+    those need ``dg_ds-edit``. A payload touching no stored dataset is a new
+    dataset: admin, uploader or system.
+    """
+    async def check(
+        # Before get_dataset: authenticate before converting the payload.
+        caller: Caller = Depends(get_caller),
         dataset: Dataset = Depends(get_dataset),
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            bearer_scheme),
-        authorization: Optional[DatagemsAuthorizationService] = Depends(
-            get_authorization_service
-        ),
-        dataset_svc: DatasetService = Depends(get_dataset_service),
-    ) -> dict | None:
-        if user is None or authorization is None:
-            return user
-        token = credentials.credentials
-
-        result = await dataset_svc.list(DatasetFilter(
-            nodeIds=[str(n.id) for n in dataset.nodes],
-            properties=[DatasetProperty.ID], pageSize=100))
-        existing = [
-            str(n.id)
-            for d in result.get("datasets", [])
-            for n in d.nodes
-            if "sc:Dataset" in n.labels
-        ]
-        with _gateway_errors():
-            if not existing:
-                allowed = await authorization.has_dataset_permission(
-                    token, DatasetRole.CREATE, dataset.root_id)
-            elif await authorization.has_realm_roles(
-                token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
-            ):
-                allowed = True
-            else:
-                # Past one page we cannot check every dataset: refuse.
-                allowed = result.get("total", 0) <= len(existing) and all([
-                    await authorization.has_dataset_grant(token, DatasetRole.EDIT, ds_id)
-                    for ds_id in existing])
-
-        if not allowed:
-            raise ApiError(403, "FORBIDDEN", "Forbidden: cannot create or edit this dataset.")
-        return user
-
-    return _check
-
-
-def require_admin():
-    """Validate the caller's token and enforce admin-level realm roles.
-
-    Grants access to users with ``ADMIN``, ``CURATOR``, or ``SYSTEM``
-    realm roles.  Returns the JWT claims dict when authorised, ``None``
-    when authentication is disabled.
-
-    Raises:
-        HTTPException 401: missing or invalid token.
-        HTTPException 403: authenticated but lacks admin realm role.
-    """
-    from moma_management.di import get_authentication_service, get_authorization_service
-
-    async def _check(
-        credentials: HTTPAuthorizationCredentials | None = Depends(
-            bearer_scheme),
-        authentication: Optional[Authentication] = Depends(
-            get_authentication_service),
-        authorization: Optional[DatagemsAuthorizationService] = Depends(
-            get_authorization_service
-        ),
-    ) -> dict | None:
-        if authentication is None:
-            return None
-
-        token, user = _authenticate(credentials, authentication)
-
-        if authorization is None:
-            return user
-
-        with _gateway_errors():
-            if not await authorization.has_realm_roles(
-                token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
-            ):
-                raise ApiError(403, "FORBIDDEN", "Forbidden: admin role required.")
-
-        return user
-
-    return _check
-
-
-def get_allowed_datasets_ids() -> AsyncGenerator[List[str]]:
-    """Authenticate the caller and return the dataset IDs they are allowed to browse.
-
-    Returns ``None`` when authentication is disabled (no filtering applied).
-    Returns an empty list when authentication is enabled but the gateway reports
-    no accessible datasets, effectively returning an empty listing.
-    """
-    from moma_management.di import get_authentication_service, get_authorization_service
-
-    async def _check(
-        credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-        authentication: Optional[Authentication] = Depends(
-            get_authentication_service),
-        authorization: Optional[DatagemsAuthorizationService] = Depends(
-            get_authorization_service
-        ),
-    ) -> list[str] | None:
-
-        if authentication is None:
-            return None  # Auth disabled – return everything
-        token, _ = _authenticate(credentials, authentication)
-
-        # gateway_token = _exchange(authentication, token)
-        if authorization is None:
-            return None  # Authz disabled – RBAC disabled
-
-        with _gateway_errors():
-            return await authorization.get_browseable_dataset_ids(token)
-
-    return _check
+        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
+        datasets: DatasetService = Depends(get_dataset_service),
+    ) -> None:
+        if _checks_off(caller, authz):
+            return
+        stored = await datasets.dataset_ids_of([str(n.id) for n in dataset.nodes])
+        if stored:
+            await require_grant(caller, authz, DatasetRole.EDIT, stored)
+        elif not caller.roles & CREATORS:
+            raise ApiError(403, "FORBIDDEN", "Forbidden: uploader role required.")
+    return check

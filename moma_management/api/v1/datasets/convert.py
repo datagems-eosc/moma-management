@@ -4,14 +4,14 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_service
 from moma_management.domain.dataset import Dataset
-from moma_management.middlewares.auth import require_authentication
+from moma_management.middlewares.auth import get_caller
 from moma_management.services.dataset import DatasetService
 
 
 async def convert_profile(
     input_data: Dict[str, Any],
     svc: DatasetService = Depends(get_dataset_service),
-    _auth: Never = Depends(require_authentication()),
+    _auth: Never = Depends(get_caller),
 ) -> Dataset:
     """
     Convert a Croissant-format profile to a PG-JSON MoMa graph without persisting it.

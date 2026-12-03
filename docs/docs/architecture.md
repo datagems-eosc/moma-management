@@ -57,7 +57,7 @@ All routes are mounted under the `/v1` prefix via a single router. Four resource
 - **ML Models** – CRUD on ML_Model nodes (admin-only writes, delete protection when referenced by APs).
 - **Health** – A lightweight liveness probe at `/health`.
 
-Authentication and authorization are enforced as FastAPI dependencies injected into each route handler via `require_permission(action)` or `require_authentication()`.
+Authentication and authorization are FastAPI dependencies in `moma_management/middlewares/auth.py`: `get_caller` checks the token and reads the caller's realm roles from it, and one `*_access` dependency per kind of resource (`dataset_access`, `node_access`, `ap_access`, ...) finds the datasets involved and checks the caller's grants on them through the DataGEMS gateway.
 
 ### Services layer (`moma_management/services/`)
 

@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_node_service
 from moma_management.domain.generated.nodes.node_schema import Node
-from moma_management.middlewares.auth import IdType, require_permission
+from moma_management.middlewares.auth import node_access
 from moma_management.services.authorization import DatasetRole
 from moma_management.services.node import NodeService
 
@@ -12,8 +12,7 @@ from moma_management.services.node import NodeService
 async def get_node(
     id: str,
     svc: NodeService = Depends(get_node_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Node)),
+    _auth: Never = Depends(node_access(DatasetRole.BROWSE)),
 ) -> Node:
     """
     Retrieve a single node by its ID.

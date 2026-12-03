@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_ap_service, get_node_service
 from moma_management.domain.exceptions import NotFoundError
-from moma_management.middlewares.auth import IdType, require_permission
+from moma_management.middlewares.auth import ap_access
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authorization import DatasetRole
 from moma_management.services.node import NodeService
@@ -15,9 +15,8 @@ async def delete_evaluation(
     evaluation_id: str,
     ap_svc: AnalyticalPatternService = Depends(get_ap_service),
     node_svc: NodeService = Depends(get_node_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP, param_name="id",
-        admin_only_if_no_inputs=True)),
+    _auth: Never = Depends(ap_access(
+        DatasetRole.BROWSE, open_without_inputs=False)),
 ) -> None:
     """Delete an Evaluation of an AnalyticalPattern.
 

@@ -165,8 +165,6 @@ def get_authentication_service() -> Optional[Authentication]:
         issuer=os.getenv("OIDC_ISSUER", ""),
         ttl=int(os.getenv("JWKS_TTL_SECONDS", "300")),
         client_id=os.getenv("OIDC_CLIENT_ID") or None,
-        client_secret=os.getenv("OIDC_CLIENT_SECRET") or None,
-        exchange_scope=os.getenv("OIDC_EXCHANGE_SCOPE"),
     )
 
 

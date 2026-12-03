@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from moma_management.di import get_dataset_service
 from moma_management.domain.validation.schema_error import SchemaError
 from moma_management.errors import invalid_graph_response
-from moma_management.middlewares.auth import require_authentication
+from moma_management.middlewares.auth import get_caller
 from moma_management.services.dataset import DatasetService
 
 
@@ -18,7 +18,7 @@ class ValidationPayload(BaseModel):
 async def validate_dataset(
     input_data: Dict[str, Any],
     svc: DatasetService = Depends(get_dataset_service),
-    _auth: Never = Depends(require_authentication()),
+    _auth: Never = Depends(get_caller),
 ) -> ValidationPayload:
     """
     Validate a PG-JSON dataset against the MoMa graph schema without persisting it.

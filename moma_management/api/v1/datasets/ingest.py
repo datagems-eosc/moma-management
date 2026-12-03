@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_service
 from moma_management.domain.dataset import Dataset
-from moma_management.middlewares.auth import require_dataset_write
+from moma_management.middlewares.auth import dataset_write_access
 from moma_management.services.dataset import DatasetService
 
 
@@ -17,7 +17,7 @@ def _converted(
 
 async def ingest_profile(
     # Auth first: FastAPI resolves dependencies in order, and conversion is costly.
-    _auth: Never = Depends(require_dataset_write(_converted)),
+    _auth: Never = Depends(dataset_write_access(_converted)),
     dataset: Dataset = Depends(_converted),
     svc: DatasetService = Depends(get_dataset_service),
 ) -> Dataset:

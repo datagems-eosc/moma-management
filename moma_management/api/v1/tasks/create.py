@@ -4,7 +4,7 @@ from fastapi import Depends
 from pydantic import BaseModel
 
 from moma_management.di import get_task_service
-from moma_management.middlewares.auth import require_authentication
+from moma_management.middlewares.auth import get_caller
 from moma_management.services.task import TaskService
 
 
@@ -16,7 +16,7 @@ class CreateTaskRequest(BaseModel):
 async def create_task(
     body: CreateTaskRequest,
     svc: TaskService = Depends(get_task_service),
-    _auth: Never = Depends(require_authentication()),
+    _auth: Never = Depends(get_caller),
 ) -> dict:
     """
     Create a new Task node.

@@ -27,17 +27,7 @@ The relevant configuration variables are described in the [Configuration](config
 
 ### Gateway-based authorization
 
-When an authenticated request reaches the service, the caller's permission to perform the requested action is verified by delegating to an **external permissions gateway** (`PERMISSIONS_GATEWAY_URL`). The gateway is queried with the dataset ID and the original Bearer token, and must confirm the action is permitted before the operation proceeds.
-
-### Token Exchange
-
-If token exchange is configured (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_EXCHANGE_SCOPE`), the service will:
-
-1. Validate the incoming Bearer token using the OIDC issuer's keys.
-2. Exchange the token using [RFC 8693 Token Exchange](https://tools.ietf.org/html/rfc8693) to obtain a scope-specific token (e.g., `dg-app-api` scoped).
-3. Use the exchanged token when querying the permissions gateway.
-
-This allows clients to use their user-level credentials while the service communicates with the gateway using application-scoped credentials.
+When an authenticated request reaches the service, the caller's permission to perform the requested action is verified by delegating to an **external permissions gateway** (`PERMISSIONS_GATEWAY_URL`). The gateway is queried with the dataset ID and the original Bearer token, and must confirm the action is permitted before the operation proceeds. The realm roles (admin, curator, ...) are read from the token itself (`realm_access.roles`), the same claim the gateway reads.
 
 ### Platform role
 

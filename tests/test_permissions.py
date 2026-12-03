@@ -1,510 +1,299 @@
-"""
-This are unit tests for the reqire_permission function that has many branches.
-This assumes remote services are functional, so we mock them to test the logic of the permission check itself.
+"""Unit tests for moma_management/middlewares/auth.py.
+
+The gateway and the services are mocked: these tests cover the decision logic.
 """
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from jose import JWTError
 
 from moma_management.domain.exceptions import NotFoundError
+from moma_management.domain.generated.edges.edge_schema import EdgeLabel
+from moma_management.errors import ApiError
 from moma_management.middlewares.auth import (
-    IdType,
-    require_admin,
-    require_authentication,
-    require_dataset_write,
-    require_permission,
+    Caller,
+    ap_access,
+    ap_create_access,
+    browseable_dataset_ids,
+    dataset_access,
+    dataset_write_access,
+    get_caller,
+    node_access,
+    relationship_access,
+    require_grant,
+    require_privileged,
 )
-from moma_management.services.authorization import DatasetRole, GatewayError
+from moma_management.services.authorization import DatasetRole, GatewayError, UserError
+
+USER = Caller(token="tok", roles=frozenset({"dg_user"}))
+UPLOADER = Caller(token="tok", roles=frozenset({"dg_user", "dg_dataset-uploader"}))
+CURATOR = Caller(token="tok", roles=frozenset({"dg_dataset-curator"}))
+AUTH_OFF = Caller(token=None, roles=frozenset({"dg_admin"}))
 
 
-def _make_request(path_id: str | None = "ds-123"):
-    request = MagicMock()
-    request.path_params = {"id": path_id} if path_id else {}
-    return request
+def _authz(*grants: bool):
+    """Gateway mock answering the grant checks with *grants*, in order."""
+    authz = MagicMock()
+    authz.has_dataset_grant = AsyncMock(side_effect=list(grants))
+    return authz
 
 
-def _make_credentials(token: str = "tok"):
-    return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+def _datasets(*ids: str):
+    """DatasetService mock whose dataset_ids_of returns *ids*."""
+    svc = MagicMock()
+    svc.dataset_ids_of = AsyncMock(return_value=list(ids))
+    return svc
 
 
-_USER = {"sub": "user1", "realm_access": {"roles": ["dg_user"]}}
+def _ap(*input_ids: str):
+    edge = [MagicMock(to=i, labels=[EdgeLabel.input]) for i in input_ids]
+    aps = MagicMock()
+    aps.get = AsyncMock(return_value=MagicMock(edges=edge))
+    return aps
 
 
-# ---------------------------------------------------------------------------
-# require_authentication
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_require_authentication_disabled_returns_none():
-    check = require_authentication()
-    result = await check(
-        credentials=_make_credentials(),
-        authentication=None,
-    )
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_require_authentication_valid_token_returns_user():
-    auth_svc = MagicMock()
-    auth_svc.validate.return_value = _USER
-
-    check = require_authentication()
-    result = await check(
-        credentials=_make_credentials(),
-        authentication=auth_svc,
-    )
-    assert result == _USER
-
-
-@pytest.mark.asyncio
-async def test_require_authentication_without_datagems_role_raises_403():
-    auth_svc = MagicMock()
-    auth_svc.validate.return_value = {
-        "sub": "user1", "realm_access": {"roles": ["offline_access"]}}
-
-    check = require_authentication()
-    with pytest.raises(HTTPException) as exc_info:
-        await check(credentials=_make_credentials(), authentication=auth_svc)
-    assert exc_info.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_require_authentication_invalid_token_raises_401():
-    from jose import JWTError
-    auth_svc = MagicMock()
-    auth_svc.validate.side_effect = JWTError("bad token")
-
-    check = require_authentication()
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            credentials=_make_credentials(),
-            authentication=auth_svc,
-        )
-    assert exc_info.value.status_code == 401
+async def _status(coro) -> int:
+    with pytest.raises(ApiError) as exc_info:
+        await coro
+    return exc_info.value.status_code
 
 
 # ---------------------------------------------------------------------------
-# require_permission
+# get_caller
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
-async def test_auth_disabled_returns_none():
-    check = require_permission(DatasetRole.BROWSE)
-    result = await check(
-        request=_make_request(),
-        credentials=_make_credentials(),
-        user=None,            # auth disabled
-        authorization=None,
-        dataset_svc=MagicMock(),
-    )
-    assert result is None
+def _validating(claims=None, error=None):
+    auth = MagicMock()
+    auth.validate.side_effect = error
+    auth.validate.return_value = claims
+    return auth
+
+
+CREDENTIALS = HTTPAuthorizationCredentials(scheme="Bearer", credentials="tok")
 
 
 @pytest.mark.asyncio
-async def test_authz_disabled_returns_user():
-    check = require_permission(DatasetRole.BROWSE)
-    result = await check(
-        request=_make_request(),
-        credentials=_make_credentials(),
-        user={"sub": "user1"},
-        authorization=None,   # authz disabled
-        dataset_svc=MagicMock(),
-    )
-    assert result == {"sub": "user1"}
+async def test_caller_when_authentication_is_off_may_do_everything():
+    caller = await get_caller(credentials=None, authentication=None)
+    assert caller.token is None and caller.privileged
 
 
 @pytest.mark.asyncio
-async def test_permission_granted():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=True)
-
-    check = require_permission(DatasetRole.BROWSE)
-    result = await check(
-        request=_make_request("ds-123"),
-        credentials=_make_credentials(),
-        user={"sub": "user1"},
-        authorization=authz_svc,
-        dataset_svc=MagicMock(),
-    )
-    assert result == {"sub": "user1"}
-    authz_svc.has_dataset_grant.assert_called_once_with(
-        "tok", DatasetRole.BROWSE, "ds-123")
+async def test_caller_reads_the_realm_roles_from_the_token():
+    claims = {"sub": "u", "realm_access": {"roles": ["dg_user", "offline_access"]}}
+    caller = await get_caller(credentials=CREDENTIALS, authentication=_validating(claims))
+    assert caller.token == "tok"
+    assert caller.roles == {"dg_user", "offline_access"}
+    assert not caller.privileged
 
 
 @pytest.mark.asyncio
-async def test_permission_denied_raises_403():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=False)
-
-    check = require_permission(DatasetRole.BROWSE)
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            request=_make_request("ds-123"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=MagicMock(),
-        )
-    assert exc_info.value.status_code == 403
-
-
-@pytest.mark.asyncio
-async def test_gateway_error_raises_502():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(side_effect=GatewayError("down"))
-
-    check = require_permission(DatasetRole.BROWSE)
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            request=_make_request("ds-123"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=MagicMock(),
-        )
-    assert exc_info.value.status_code == 502
-
-
-@pytest.mark.asyncio
-async def test_node_not_found_raises_404():
-    authz_svc = MagicMock()
-    dataset_svc = AsyncMock()
-    dataset_svc.list.return_value = {
-        "datasets": []}  # node has no parent datasets
-
-    check = require_permission(DatasetRole.BROWSE, id_type=IdType.Node)
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            request=_make_request("node-xyz"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=dataset_svc,
-        )
-    assert exc_info.value.status_code == 404
+@pytest.mark.parametrize("credentials, auth, status", [
+    (None, _validating({}), 401),
+    (CREDENTIALS, _validating(error=JWTError("bad")), 401),
+    (CREDENTIALS, _validating({"realm_access": {"roles": ["offline_access"]}}), 403),
+    (CREDENTIALS, _validating({"sub": "u"}), 403),
+])
+async def test_caller_rejected(credentials, auth, status):
+    assert await _status(get_caller(credentials=credentials, authentication=auth)) == status
 
 
 # ---------------------------------------------------------------------------
-# require_permission — IdType.Relationship
+# require_grant
 # ---------------------------------------------------------------------------
 
-def _make_relationship_result(*ds_ids: str):
-    result = MagicMock()
-    result.target_dataset_ids = ds_ids
-    return result
+@pytest.mark.asyncio
+async def test_privileged_caller_needs_no_grant():
+    authz = _authz()
+    await require_grant(CURATOR, authz, DatasetRole.EDIT, [])
+    authz.has_dataset_grant.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_relationship_not_found_raises_404():
-    """A missing relationship (NotFoundError from the service) must surface as 404."""
-    authz_svc = MagicMock()
-    relationship_svc = AsyncMock()
-    relationship_svc.get.side_effect = NotFoundError("not found")
+async def test_no_dataset_means_privileged_only():
+    """all([]) is True: an empty list must not grant access."""
+    assert await _status(require_grant(USER, _authz(), DatasetRole.BROWSE, [])) == 403
 
-    check = require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Relationship, require_all=True)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("every, grants, allowed", [
+    (True, (True, True), True),
+    (True, (True, False), False),
+    (False, (False, True), True),
+    (False, (False, False), False),
+])
+async def test_grant_on_every_or_any_dataset(every, grants, allowed):
+    check = require_grant(USER, _authz(*grants), DatasetRole.BROWSE, ["a", "b"], every=every)
+    if allowed:
+        await check
+    else:
+        assert await _status(check) == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, status", [
+    (UserError(500, "boom"), 424),
+    (GatewayError("down"), 502),
+])
+async def test_gateway_failure(failure, status):
+    authz = MagicMock()
+    authz.has_dataset_grant = AsyncMock(side_effect=failure)
+    assert await _status(require_grant(USER, authz, DatasetRole.BROWSE, ["a"])) == status
+
+
+# ---------------------------------------------------------------------------
+# Resource dependencies
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller, authz", [(AUTH_OFF, _authz()), (USER, None)])
+async def test_checks_off(caller, authz):
+    """No token check, or no gateway configured: nothing is checked."""
+    await dataset_access(DatasetRole.DELETE)(id="ds", caller=caller, authz=authz)
+    await node_access(DatasetRole.EDIT)(id="n", caller=caller, authz=authz, datasets=_datasets())
+    require_privileged(caller=caller, authz=authz)
+    assert await browseable_dataset_ids(caller=caller, authz=authz) is None
+
+
+@pytest.mark.asyncio
+async def test_dataset_access_checks_the_path_dataset():
+    authz = _authz(True)
+    await dataset_access(DatasetRole.DELETE)(id="ds", caller=USER, authz=authz)
+    authz.has_dataset_grant.assert_awaited_once_with("tok", DatasetRole.DELETE, "ds")
+
+
+@pytest.mark.asyncio
+async def test_node_outside_any_dataset_is_not_found():
     with pytest.raises(NotFoundError):
-        await check(
-            request=_make_request("rel-xyz"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=MagicMock(),
-            relationship_svc=relationship_svc,
-        )
+        await node_access(DatasetRole.BROWSE)(
+            id="n", caller=USER, authz=_authz(), datasets=_datasets())
 
 
 @pytest.mark.asyncio
-async def test_relationship_permission_granted_when_all_datasets_allowed():
-    """require_all=True must grant access when the caller can BROWSE both linked datasets."""
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=True)
-
-    relationship_svc = AsyncMock()
-    relationship_svc.get.return_value = _make_relationship_result("ds-a", "ds-b")
-
-    check = require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Relationship, require_all=True)
-    result = await check(
-        request=_make_request("rel-xyz"),
-        credentials=_make_credentials(),
-        user={"sub": "user1"},
-        authorization=authz_svc,
-        dataset_svc=MagicMock(),
-        relationship_svc=relationship_svc,
-    )
-    assert result == {"sub": "user1"}
-    assert authz_svc.has_dataset_grant.await_count == 2
+async def test_node_access_needs_a_grant_on_any_parent_dataset():
+    await node_access(DatasetRole.EDIT)(
+        id="n", caller=USER, authz=_authz(False, True), datasets=_datasets("a", "b"))
 
 
 @pytest.mark.asyncio
-async def test_relationship_permission_denied_when_one_dataset_lacks_grant():
-    """require_all=True must deny access when the caller lacks BROWSE on either dataset."""
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    # Grant on the first dataset only
-    authz_svc.has_dataset_grant = AsyncMock(side_effect=[True, False])
-
-    relationship_svc = AsyncMock()
-    relationship_svc.get.return_value = _make_relationship_result("ds-a", "ds-b")
-
-    check = require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Relationship, require_all=True)
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            request=_make_request("rel-xyz"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=MagicMock(),
-            relationship_svc=relationship_svc,
-        )
-    assert exc_info.value.status_code == 403
+async def test_relationship_access_needs_both_datasets():
+    relationships = MagicMock()
+    relationships.get = AsyncMock(return_value=MagicMock(target_dataset_ids=("a", "b")))
+    check = relationship_access(DatasetRole.BROWSE)(
+        id="r", caller=USER, authz=_authz(True, False), relationships=relationships)
+    assert await _status(check) == 403
 
 
 @pytest.mark.asyncio
-async def test_relationship_with_no_targets_is_denied():
-    """A relationship resolving to zero datasets must deny, not grant.
-
-    ``all([])`` is ``True``, so an empty dataset list would otherwise sail
-    through the require_all check without a single grant being examined.
-    """
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=False)
-
-    relationship_svc = AsyncMock()
-    relationship_svc.get.return_value = _make_relationship_result()
-
-    check = require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Relationship, require_all=True)
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            request=_make_request("rel-xyz"),
-            credentials=_make_credentials(),
-            user={"sub": "user1"},
-            authorization=authz_svc,
-            dataset_svc=MagicMock(),
-            relationship_svc=relationship_svc,
-        )
-    assert exc_info.value.status_code == 403
-    authz_svc.has_dataset_grant.assert_not_awaited()
-
-
-# ---------------------------------------------------------------------------
-# require_admin
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_require_admin_disabled_returns_none():
-    check = require_admin()
-    result = await check(
-        credentials=_make_credentials(),
-        authentication=None,
-        authorization=MagicMock(),
-    )
-    assert result is None
-
-
-@pytest.mark.asyncio
-async def test_require_admin_authz_disabled_returns_user():
-    auth_svc = MagicMock()
-    auth_svc.validate.return_value = _USER
-
-    check = require_admin()
-    result = await check(
-        credentials=_make_credentials(),
-        authentication=auth_svc,
-        authorization=None,
-    )
-    assert result == _USER
-
-
-@pytest.mark.asyncio
-async def test_require_admin_granted_for_admin_role():
-    auth_svc = MagicMock()
-    auth_svc.validate.return_value = _USER
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=True)
-
-    check = require_admin()
-    result = await check(
-        credentials=_make_credentials(),
-        authentication=auth_svc,
-        authorization=authz_svc,
-    )
-    assert result == _USER
-
-
-@pytest.mark.asyncio
-async def test_require_admin_denied_raises_403_for_non_admin():
-    auth_svc = MagicMock()
-    auth_svc.validate.return_value = _USER
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-
-    check = require_admin()
-    with pytest.raises(HTTPException) as exc_info:
-        await check(
-            credentials=_make_credentials(),
-            authentication=auth_svc,
-            authorization=authz_svc,
-        )
-    assert exc_info.value.status_code == 403
-
-
-# ---------------------------------------------------------------------------
-# require_permission — IdType.AP without input edges
-# ---------------------------------------------------------------------------
-
-def _inputless_ap_svc():
-    ap_svc = AsyncMock()
-    ap_svc.get.return_value = MagicMock(edges=[])
-    return ap_svc
-
-
-@pytest.mark.asyncio
-async def test_inputless_ap_read_is_open():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-
-    check = require_permission(DatasetRole.BROWSE, id_type=IdType.AP)
-    result = await check(
-        request=_make_request("ap-1"),
-        credentials=_make_credentials(),
-        user=_USER,
-        authorization=authz_svc,
-        dataset_svc=MagicMock(),
-        ap_svc=_inputless_ap_svc(),
-    )
-    assert result == _USER
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("is_admin", [True, False])
-async def test_inputless_ap_write_needs_realm_role(is_admin: bool):
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=is_admin)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=True)
-
-    check = require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP, admin_only_if_no_inputs=True)
-    kwargs = {
-        "request": _make_request("ap-1"),
-        "credentials": _make_credentials(),
-        "user": _USER,
-        "authorization": authz_svc,
-        "dataset_svc": MagicMock(),
-        "ap_svc": _inputless_ap_svc(),
-    }
-    if is_admin:
-        assert await check(**kwargs) == _USER
+@pytest.mark.parametrize("open_without_inputs, caller, allowed", [
+    (True, USER, True),
+    (False, USER, False),
+    (False, CURATOR, True),
+])
+async def test_ap_without_inputs(open_without_inputs, caller, allowed):
+    check = ap_access(DatasetRole.BROWSE, open_without_inputs=open_without_inputs)(
+        id="ap", caller=caller, authz=_authz(), aps=_ap(), datasets=_datasets())
+    if allowed:
+        await check
     else:
-        with pytest.raises(HTTPException) as exc_info:
-            await check(**kwargs)
-        assert exc_info.value.status_code == 403
-        authz_svc.has_dataset_grant.assert_not_awaited()
-
-
-# ---------------------------------------------------------------------------
-# require_dataset_write
-# ---------------------------------------------------------------------------
-
-def _dataset_svc_finding(*ds_ids: str):
-    """Dataset service whose list() reports *ds_ids* as already stored."""
-    dataset_svc = AsyncMock()
-    dataset_svc.list.return_value = {
-        "datasets": [MagicMock(nodes=[MagicMock(id=i, labels=["sc:Dataset"])]) for i in ds_ids],
-        "total": len(ds_ids),
-    }
-    return dataset_svc
-
-
-def _payload():
-    return MagicMock(nodes=[MagicMock(id="ds-new")], root_id="ds-new")
-
-
-async def _write_check(authz_svc, dataset_svc):
-    check = require_dataset_write(lambda: None)
-    return await check(
-        dataset=_payload(),
-        credentials=_make_credentials(),
-        user=_USER,
-        authorization=authz_svc,
-        dataset_svc=dataset_svc,
-    )
+        assert await _status(check) == 403
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("can_create", [True, False])
-async def test_dataset_write_new_dataset_needs_create(can_create: bool):
-    authz_svc = MagicMock()
-    authz_svc.has_dataset_permission = AsyncMock(return_value=can_create)
+async def test_ap_access_checks_its_input_datasets():
+    datasets = _datasets("a", "b")
+    check = ap_access(DatasetRole.BROWSE, every=True)(
+        id="ap", caller=USER, authz=_authz(True, False), aps=_ap("n1", "n2"), datasets=datasets)
+    assert await _status(check) == 403
+    datasets.dataset_ids_of.assert_awaited_once_with(["n1", "n2"])
 
-    if can_create:
-        assert await _write_check(authz_svc, _dataset_svc_finding()) == _USER
+
+@pytest.mark.asyncio
+async def test_ap_whose_inputs_left_their_datasets_is_not_found():
+    with pytest.raises(NotFoundError):
+        await ap_access(DatasetRole.BROWSE)(
+            id="ap", caller=USER, authz=_authz(), aps=_ap("n1"), datasets=_datasets())
+
+
+@pytest.mark.asyncio
+async def test_ap_creation_needs_browse_on_every_input_dataset():
+    candidate = MagicMock(edges=[MagicMock(to="n1", labels=[EdgeLabel.input])])
+    check = ap_create_access(candidate=candidate, caller=USER,
+                             authz=_authz(False), datasets=_datasets("a"))
+    assert await _status(check) == 403
+
+
+@pytest.mark.asyncio
+async def test_require_privileged():
+    require_privileged(caller=CURATOR, authz=_authz())
+    with pytest.raises(ApiError) as exc_info:
+        require_privileged(caller=UPLOADER, authz=_authz())
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_browseable_dataset_ids():
+    authz = MagicMock()
+    authz.get_browseable_dataset_ids = AsyncMock(return_value=["a"])
+    assert await browseable_dataset_ids(caller=CURATOR, authz=authz) is None
+    assert await browseable_dataset_ids(caller=USER, authz=authz) == ["a"]
+
+
+# ---------------------------------------------------------------------------
+# dataset_write_access
+# ---------------------------------------------------------------------------
+
+async def _write(caller, authz, stored: tuple[str, ...]):
+    payload = MagicMock(nodes=[MagicMock(id="new-root")])
+    return await dataset_write_access(lambda: None)(
+        caller=caller, dataset=payload, authz=authz, datasets=_datasets(*stored))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller, allowed", [(UPLOADER, True), (USER, False), (CURATOR, False)])
+async def test_new_dataset_needs_an_uploader_role(caller, allowed):
+    if allowed:
+        await _write(caller, _authz(), ())
     else:
-        with pytest.raises(HTTPException) as exc_info:
-            await _write_check(authz_svc, _dataset_svc_finding())
-        assert exc_info.value.status_code == 403
-    authz_svc.has_dataset_permission.assert_awaited_once_with(
-        "tok", DatasetRole.CREATE, "ds-new")
+        assert await _status(_write(caller, _authz(), ())) == 403
 
 
 @pytest.mark.asyncio
-async def test_dataset_write_existing_dataset_without_edit_is_denied():
-    """An uploader must not overwrite an existing dataset by reusing its ids."""
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_permission = AsyncMock(return_value=True)
-    authz_svc.has_dataset_grant = AsyncMock(side_effect=[True, False])
-
-    with pytest.raises(HTTPException) as exc_info:
-        await _write_check(authz_svc, _dataset_svc_finding("ds-a", "ds-b"))
-    assert exc_info.value.status_code == 403
-    authz_svc.has_dataset_permission.assert_not_awaited()
+async def test_uploader_cannot_overwrite_a_stored_dataset_without_edit():
+    authz = _authz(True, False)
+    assert await _status(_write(UPLOADER, authz, ("a", "b"))) == 403
+    authz.has_dataset_grant.assert_awaited_with("tok", DatasetRole.EDIT, "b")
 
 
 @pytest.mark.asyncio
-async def test_dataset_write_existing_dataset_with_edit_is_allowed():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=True)
-
-    assert await _write_check(authz_svc, _dataset_svc_finding("ds-a")) == _USER
-    authz_svc.has_dataset_grant.assert_awaited_once_with(
-        "tok", DatasetRole.EDIT, "ds-a")
+async def test_stored_dataset_with_edit_or_as_curator():
+    await _write(USER, _authz(True), ("a",))
+    await _write(CURATOR, _authz(), ("a",))
 
 
-@pytest.mark.asyncio
-async def test_dataset_write_existing_dataset_allowed_for_curator():
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=True)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=False)
-
-    assert await _write_check(authz_svc, _dataset_svc_finding("ds-a")) == _USER
-
+# ---------------------------------------------------------------------------
+# DatasetService.dataset_ids_of
+# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_dataset_write_touching_more_than_one_page_is_denied():
-    """Datasets past the first page cannot be checked, so the write is refused."""
-    authz_svc = MagicMock()
-    authz_svc.has_realm_roles = AsyncMock(return_value=False)
-    authz_svc.has_dataset_grant = AsyncMock(return_value=True)
-    dataset_svc = _dataset_svc_finding("ds-a")
-    dataset_svc.list.return_value["total"] = 101
+async def test_dataset_ids_of_reads_every_page():
+    from moma_management.services.dataset import DatasetService
 
-    with pytest.raises(HTTPException) as exc_info:
-        await _write_check(authz_svc, dataset_svc)
-    assert exc_info.value.status_code == 403
+    def page(*ids):
+        return {"datasets": [MagicMock(nodes=[MagicMock(id=i, labels=["sc:Dataset"])]) for i in ids],
+                "total": 150}
+    repo = MagicMock()
+    repo.list = AsyncMock(side_effect=[page(*[f"d{i}" for i in range(100)]),
+                                       page(*[f"d{i}" for i in range(100, 150)])])
+    ids = await DatasetService(repo, MagicMock(), MagicMock()).dataset_ids_of(["n"])
+    assert len(ids) == 150
+    assert repo.list.await_count == 2
 
+
+# ---------------------------------------------------------------------------
+# Wiring
+# ---------------------------------------------------------------------------
 
 def test_ingest_without_token_is_rejected_before_conversion():
     """Conversion is costly: an anonymous caller must get 401 before it runs."""
@@ -523,3 +312,30 @@ def test_ingest_without_token_is_rejected_before_conversion():
 
     assert response.status_code == 401
     dataset_svc.convert.assert_not_called()
+
+
+def test_caller_identity_reaches_the_request_logs():
+    """UserId and ClientId bound by get_caller must be in the endpoint's log context."""
+    import structlog
+    from fastapi.testclient import TestClient
+
+    from moma_management.di import get_authentication_service, get_ml_model_service
+    from moma_management.main import app
+
+    seen = {}
+
+    async def get(_id):
+        seen.update(structlog.contextvars.get_contextvars())
+        return {"id": _id, "labels": ["ML_Model"], "properties": {}}
+
+    auth = _validating({"sub": "user-1", "azp": "client-1",
+                        "realm_access": {"roles": ["dg_user"]}})
+    app.dependency_overrides[get_authentication_service] = lambda: auth
+    app.dependency_overrides[get_ml_model_service] = lambda: MagicMock(get=get)
+    try:
+        TestClient(app).get("/api/v1/ml-models/m1", headers={"Authorization": "Bearer t"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert seen.get("UserId") == "user-1"
+    assert seen.get("ClientId") == "client-1"

@@ -3,7 +3,7 @@ from typing import Never
 from fastapi import Depends
 
 from moma_management.di import get_ap_service
-from moma_management.middlewares.auth import IdType, require_permission
+from moma_management.middlewares.auth import ap_access
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authorization import DatasetRole
 
@@ -11,9 +11,8 @@ from moma_management.services.authorization import DatasetRole
 async def delete_ap(
     id: str,
     svc: AnalyticalPatternService = Depends(get_ap_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP, require_all=True,
-        admin_only_if_no_inputs=True)),
+    _auth: Never = Depends(ap_access(
+        DatasetRole.BROWSE, every=True, open_without_inputs=False)),
 ) -> None:
     """
     Delete an AnalyticalPattern by its root node ID.

@@ -4,14 +4,14 @@ from fastapi import Depends
 
 from moma_management.di import get_ap_service
 from moma_management.domain.analytical_pattern import AnalyticalPattern
-from moma_management.middlewares.auth import require_browse_for_ap_creation
+from moma_management.middlewares.auth import ap_create_access
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 
 
 async def create_ap(
     candidate: AnalyticalPattern,
     svc: AnalyticalPatternService = Depends(get_ap_service),
-    _auth: Never = Depends(require_browse_for_ap_creation()),
+    _auth: Never = Depends(ap_create_access),
 ) -> dict:
     """
     Create a new AnalyticalPattern in the MoMa graph repository.

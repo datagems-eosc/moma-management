@@ -4,11 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_relationship_service
 from moma_management.domain.dataset_relationship import DatasetRelationship
-from moma_management.middlewares.auth import (
-    IdType,
-    get_allowed_datasets_ids,
-    require_permission,
-)
+from moma_management.middlewares.auth import browseable_dataset_ids, dataset_access
 from moma_management.services.authorization import DatasetRole
 from moma_management.services.dataset_relationship import DatasetRelationshipService
 
@@ -16,9 +12,8 @@ from moma_management.services.dataset_relationship import DatasetRelationshipSer
 async def list_relationships_for_dataset(
     id: str,
     svc: DatasetRelationshipService = Depends(get_dataset_relationship_service),
-    accessible_ids: list[str] | None = Depends(get_allowed_datasets_ids()),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Dataset)),
+    accessible_ids: list[str] | None = Depends(browseable_dataset_ids),
+    _auth: Never = Depends(dataset_access(DatasetRole.BROWSE)),
 ) -> list[DatasetRelationship]:
     """
     List every DatasetRelationship that targets the dataset identified by ``id``.

@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_relationship_service
 from moma_management.domain.dataset_relationship import DatasetRelationship
-from moma_management.middlewares.auth import IdType, require_permission
+from moma_management.middlewares.auth import relationship_access
 from moma_management.services.authorization import DatasetRole
 from moma_management.services.dataset_relationship import DatasetRelationshipService
 
@@ -12,8 +12,7 @@ from moma_management.services.dataset_relationship import DatasetRelationshipSer
 async def get_relationship(
     id: str,
     svc: DatasetRelationshipService = Depends(get_dataset_relationship_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.Relationship, require_all=True)),
+    _auth: Never = Depends(relationship_access(DatasetRole.BROWSE)),
 ) -> DatasetRelationship:
     """
     Retrieve a DatasetRelationship (shallow) by its root node ID.

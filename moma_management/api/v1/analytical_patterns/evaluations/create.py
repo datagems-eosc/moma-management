@@ -8,10 +8,7 @@ from moma_management.di import get_ap_service
 from moma_management.domain.generated.nodes.ap.evaluation_schema import (
     Type as EvaluationType,
 )
-from moma_management.middlewares.auth import (
-    IdType,
-    require_permission,
-)
+from moma_management.middlewares.auth import ap_access
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authorization import DatasetRole
 
@@ -30,8 +27,7 @@ class EvaluationResponse(BaseModel):
 async def create_evaluation(
     id: str, rq: EvaluationRequest,
     svc: AnalyticalPatternService = Depends(get_ap_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP)),
+    _auth: Never = Depends(ap_access(DatasetRole.BROWSE)),
 ) -> EvaluationResponse:
     """Create an immutable Evaluation snapshot for an Analytical Pattern."""
     eval_node_id = await svc.add_evaluation(ap_id=id, type=rq.dimension, eval=rq.evaluation, execution_id=rq.execution_id)

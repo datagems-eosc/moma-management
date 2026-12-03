@@ -3,7 +3,7 @@ from fastapi.responses import JSONResponse
 
 from moma_management.di import get_ap_service
 from moma_management.domain.filters import AnalyticalPatternFilter, APSearchParams
-from moma_management.middlewares.auth import get_allowed_datasets_ids
+from moma_management.middlewares.auth import browseable_dataset_ids
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 
 
@@ -44,7 +44,7 @@ def _ap_filters(
 async def list_aps(
     filters: AnalyticalPatternFilter = Depends(_ap_filters),
     svc: AnalyticalPatternService = Depends(get_ap_service),
-    accessible_ids: list[str] | None = Depends(get_allowed_datasets_ids()),
+    accessible_ids: list[str] | None = Depends(browseable_dataset_ids),
 ) -> JSONResponse:
     """
     List all AnalyticalPatterns with optional filtering, pagination and evaluation enrichment.

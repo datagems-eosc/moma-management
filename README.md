@@ -282,9 +282,7 @@ Configuration is managed entirely through environment variables:
 | `MAPPING_FILE`            | no       | `moma_management/domain/mapping.yml` | Path to the Croissant → PG-JSON field mapping                            |
 | `ROOT_PATH`               | no       | *(empty)*                            | ASGI root path (useful when behind a reverse proxy)                      |
 | `OIDC_ISSUER`             | no       | *(empty)*                            | OIDC issuer URL for JWT validation (auth disabled if unset)              |
-| `OIDC_CLIENT_ID`          | no*      | *(empty)*                            | OIDC client ID for token exchange¹                                       |
-| `OIDC_CLIENT_SECRET`      | no*      | *(empty)*                            | OIDC client secret for token exchange¹                                   |
-| `OIDC_EXCHANGE_SCOPE`     | no*      | *(empty)*                            | Scope for exchanged tokens (e.g., `dg-app-api`)¹                         |
+| `OIDC_CLIENT_ID`          | no       | *(empty)*                            | Expected `aud` claim of the tokens (not checked if unset)                |
 | `JWKS_TTL_SECONDS`        | no       | `300`                                | How long to cache the JWKS from the OIDC issuer (seconds)                |
 | `PROFILING`               | no       | `false`                              | Set to `true` to enable the request profiling middleware                  |
 | `PERMISSIONS_GATEWAY_URL` | no       | *(empty)*                            | External gateway URL for dataset-level authorization (disabled if unset) |
@@ -299,15 +297,13 @@ Configuration is managed entirely through environment variables:
 | `OTEL_LOGS_EXPORTER`      | no       | `none`                               | Log export is disabled — the app already ships structured JSON logs to stdout |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no   | *(empty)*                            | OTLP collector endpoint (`host:port`); if unset, traces are dropped/logged as export errors — set by the deployment environment |
 
-*¹ These three variables must be set together to enable token exchange. Required only if using token exchange for the permissions gateway.*
-
 ## Observability
 
 Traces are enabled via OpenTelemetry's zero-code auto-instrumentation, which wraps the production entrypoint (`opentelemetry-instrument python moma_management/main.py`, see the `prod` stage of the `Dockerfile`). The app's Uvicorn worker processes are started via Python's `multiprocessing` `spawn` start method (not `os.fork()`), so each worker is a fresh interpreter that independently re-triggers auto-instrumentation on startup — this sidesteps the [pre-fork server issues](https://opentelemetry.io/docs/zero-code/python/troubleshooting/#pre-fork-server-issues) that affect classic `os.fork()`-based servers like gunicorn, and matches OpenTelemetry's own documented compatibility table for plain multi-worker Uvicorn (traces and logs are reliable; metrics are not).
 
 Tracing is opt-in: `OTEL_TRACES_EXPORTER=none` by default, since exporting to an unreachable/unconfigured collector produces periodic connection-error log noise without breaking anything (the exporter runs on a background thread and never blocks request handling). Set `OTEL_TRACES_EXPORTER=otlp` and `OTEL_EXPORTER_OTLP_ENDPOINT` once a collector is available. Metrics and logs export stay explicitly disabled even then (`OTEL_METRICS_EXPORTER=none`, `OTEL_LOGS_EXPORTER=none`) — metrics because OpenTelemetry's `PeriodicExportingMetricReader` background thread is not reliable across multiple worker processes, and logs because the app already ships structured JSON logs to stdout via `structlog` (see `moma_management/logger.py`), and enabling OTel's log exporter would stand up a redundant second pipeline.
 
-Known gap: the Neo4j async driver has no official/community OpenTelemetry instrumentor, so spans cover FastAPI/ASGI request handling and outbound `requests` calls (e.g. permissions gateway, OIDC token exchange) but not individual Neo4j queries.
+Known gap: the Neo4j async driver has no official/community OpenTelemetry instrumentor, so spans cover FastAPI/ASGI request handling and outbound `requests` calls (e.g. the OIDC signing keys) but not individual Neo4j queries.
 
 Note: when `PROFILING=true`, the profiling middleware replaces the normal response body with an HTML profiling report — the resulting trace span will reflect that HTML response rather than the real API response, so it's not meant to be combined with production trace sampling.
 
@@ -611,7 +607,6 @@ Distribution:
 The MoMa Management API supports optional JWT-based authentication and authorization:
 
 - **Authentication** – When `OIDC_ISSUER` is set, all endpoints require a valid Bearer token (JWT). Tokens are validated using RS256 signatures from the OIDC issuer's JWKS endpoint.
-- **Token Exchange** – If `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_EXCHANGE_SCOPE` are configured, incoming tokens are exchanged for a scope-specific token to be used with the permissions gateway.
 - **Authorization** – When `PERMISSIONS_GATEWAY_URL` is set, the service queries the gateway to verify the caller's permission for each operation. Every authenticated caller needs a DataGEMS realm role (`dg_user` or above). Dataset endpoints check `CREATE`, `BROWSE`, `DELETE`, or `EDIT` grants; writing over an existing dataset needs `EDIT`. AP endpoints require `BROWSE` on the referenced input datasets; deleting an AP without inputs, or one of its evaluations, needs an admin, curator or system role. Task, validate and convert endpoints require authentication only (no RBAC).
 
 **Development mode:** Leave `OIDC_ISSUER` and `PERMISSIONS_GATEWAY_URL` unset to disable both authentication and authorization (useful for local testing).

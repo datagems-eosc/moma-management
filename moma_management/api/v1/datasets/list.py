@@ -14,7 +14,7 @@ from moma_management.domain.filters import (
     SortDirection,
 )
 from moma_management.domain.generated.nodes.dataset.dataset_schema import Status
-from moma_management.middlewares.auth import get_allowed_datasets_ids
+from moma_management.middlewares.auth import browseable_dataset_ids
 from moma_management.services.dataset import DatasetService
 
 
@@ -77,7 +77,7 @@ def _dataset_filters(
 async def list_datasets(
     filters: DatasetFilter = Depends(_dataset_filters),
     svc: DatasetService = Depends(get_dataset_service),
-    accessible_ids: list[str] | None = Depends(get_allowed_datasets_ids()),
+    accessible_ids: list[str] | None = Depends(browseable_dataset_ids),
 ) -> dict:
     """
     List datasets with optional filtering, sorting, and pagination criteria.

@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_relationship_service
 from moma_management.domain.dataset_relationship import DatasetRelationship
-from moma_management.middlewares.auth import require_admin
+from moma_management.middlewares.auth import require_privileged
 from moma_management.services.dataset_relationship import DatasetRelationshipService
 
 
@@ -12,7 +12,7 @@ async def create_relationship(
     candidate: DatasetRelationship,
     svc: DatasetRelationshipService = Depends(
         get_dataset_relationship_service),
-    _auth: Never = Depends(require_admin()),
+    _auth: Never = Depends(require_privileged),
 ) -> dict:
     """
     Create a new DatasetRelationship ("dataset linking" subgraph) in the

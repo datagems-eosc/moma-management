@@ -4,7 +4,7 @@ from fastapi import Depends, Query
 
 from moma_management.di import get_ap_service
 from moma_management.domain.analytical_pattern import AnalyticalPattern
-from moma_management.middlewares.auth import IdType, require_permission
+from moma_management.middlewares.auth import ap_access
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authorization import DatasetRole
 
@@ -12,8 +12,7 @@ from moma_management.services.authorization import DatasetRole
 async def get_ap(
     id: str,
     svc: AnalyticalPatternService = Depends(get_ap_service),
-    _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP)),
+    _auth: Never = Depends(ap_access(DatasetRole.BROWSE)),
     include_evaluations: bool = Query(
         default=False,
         description="Include evaluations for the returned AnalyticalPattern.",

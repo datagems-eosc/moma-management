@@ -12,7 +12,7 @@ from moma_management.domain.exceptions import (
     NotFoundError,
     ValidationError,
 )
-from moma_management.domain.filters import DatasetFilter
+from moma_management.domain.filters import DatasetFilter, DatasetProperty
 from moma_management.domain.mapping_engine import croissant_to_pgjson
 from moma_management.domain.validation.schema_error import SchemaError
 from moma_management.repository.dataset.dataset_repository import DatasetRepository
@@ -134,6 +134,21 @@ class DatasetService:
         List datasets with optional filtering, sorting, and pagination criteria.
         """
         return await self._repo.list(filters)
+
+    async def dataset_ids_of(self, node_ids: List[str]) -> List[str]:
+        """Ids of the stored datasets that are, or contain, any of *node_ids*."""
+        ids: List[str] = []
+        page_size = 100  # the largest page the filter allows
+        page = 1
+        while True:
+            result = await self._repo.list(DatasetFilter(
+                nodeIds=node_ids, properties=[DatasetProperty.ID],
+                page=page, pageSize=page_size))
+            ids += [str(n.id) for d in result.get("datasets", [])
+                    for n in d.nodes if "sc:Dataset" in n.labels]
+            if page * page_size >= result.get("total", 0):
+                return ids
+            page += 1
 
     async def delete(self, id: str) -> int:
         """

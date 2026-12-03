@@ -4,7 +4,7 @@ from fastapi import Depends
 
 from moma_management.di import get_dataset_service
 from moma_management.domain.dataset import Dataset
-from moma_management.middlewares.auth import require_dataset_write
+from moma_management.middlewares.auth import dataset_write_access
 from moma_management.services.dataset import DatasetService
 
 
@@ -13,7 +13,7 @@ def _body(candidate: Dataset) -> Dataset:
 
 
 async def create_dataset(
-    _auth: Never = Depends(require_dataset_write(_body)),
+    _auth: Never = Depends(dataset_write_access(_body)),
     candidate: Dataset = Depends(_body),
     svc: DatasetService = Depends(get_dataset_service),
 ) -> None:
