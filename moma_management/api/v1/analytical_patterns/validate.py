@@ -1,10 +1,11 @@
 from typing import Any, Dict, List, Never
 
-from fastapi import Depends, Response
+from fastapi import Depends
 from pydantic import BaseModel
 
 from moma_management.di import get_ap_service
 from moma_management.domain.validation.schema_error import SchemaError
+from moma_management.errors import invalid_graph_response
 from moma_management.middlewares.auth import require_authentication
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 
@@ -16,7 +17,6 @@ class ValidationPayload(BaseModel):
 
 async def validate_ap(
     candidate: Dict[str, Any],
-    res: Response,
     svc: AnalyticalPatternService = Depends(get_ap_service),
     _auth: Never = Depends(require_authentication()),
 ) -> ValidationPayload:
@@ -31,5 +31,5 @@ async def validate_ap(
     """
     errors = svc.validate(candidate)
     if errors:
-        res.status_code = 422
-    return ValidationPayload(valid=len(errors) == 0, errors=errors)
+        return invalid_graph_response(errors)
+    return ValidationPayload(valid=True, errors=[])

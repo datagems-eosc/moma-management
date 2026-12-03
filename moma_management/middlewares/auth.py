@@ -3,8 +3,9 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import AsyncGenerator, List, Optional
 
+import requests
 import structlog
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 
@@ -12,6 +13,7 @@ from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.filters import DatasetFilter, DatasetProperty
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
+from moma_management.errors import ApiError, upstream_causes
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authentication import Authentication
 from moma_management.services.authorization import (
@@ -42,24 +44,29 @@ def _authenticate(
     Raises 401 on an invalid token, 403 when the token carries no DataGEMS realm role.
     """
     if credentials is None:
-        raise HTTPException(status_code=401, detail="Not authenticated")
+        raise ApiError(401, "UNAUTHENTICATED", "Not authenticated")
     token = credentials.credentials
     try:
         claims = authentication.validate(token)
     except JWTError as exc:
         logger.warning("JWT validation failed: %s", exc)
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
+        raise ApiError(401, "INVALID_TOKEN", "Invalid or expired token")
+    except requests.RequestException:
+        # The signing keys could not be fetched: not the caller's fault.
+        logger.exception("Identity provider unreachable")
+        raise ApiError(502, "IDENTITY_PROVIDER_UNAVAILABLE",
+                       "The token could not be checked: the identity provider is unreachable.",
+                       "system")
     except Exception:
         logger.exception("Unexpected error during token validation")
-        raise HTTPException(status_code=401, detail="Token validation failed")
+        raise ApiError(401, "INVALID_TOKEN", "Token validation failed")
 
     structlog.contextvars.bind_contextvars(
         UserId=claims.get("sub", ""),
         ClientId=claims.get("azp", ""),
     )
     if not PLATFORM_ROLES.intersection(claims.get("realm_access", {}).get("roles", [])):
-        raise HTTPException(
-            status_code=403, detail="Forbidden: no DataGEMS role")
+        raise ApiError(403, "NO_PLATFORM_ROLE", "Forbidden: no DataGEMS role")
     return token, claims
 
 
@@ -69,7 +76,7 @@ def _exchange(authentication: Authentication, token: str) -> str:
         return authentication.exchange_token(token)
     except Exception:
         logger.exception("Token exchange failed")
-        raise HTTPException(status_code=502, detail="Token exchange failed")
+        raise ApiError(502, "TOKEN_EXCHANGE_FAILED", "Token exchange failed", "system")
 
 
 @contextmanager
@@ -79,12 +86,14 @@ def _gateway_errors():
         yield
     except UserError as exc:
         logger.warning("Authorization failed: %s %s", exc.status_code, exc.text)
-        raise HTTPException(
-            status_code=exc.status_code, detail=f"Gateway error. {exc.text}")
+        raise ApiError(
+            424, "PERMISSION_GATEWAY_FAILED",
+            "The permission check failed: the platform gateway returned an error.",
+            "system", causes=upstream_causes(exc.status_code, exc.text, "dg-app-api"))
     except GatewayError:
-        raise HTTPException(
-            status_code=502,
-            detail="Permission gateway unavailable. Please see logs for details.")
+        raise ApiError(
+            502, "PERMISSION_GATEWAY_UNAVAILABLE",
+            "The permission check failed: the platform gateway is unreachable.", "system")
 
 
 def require_authentication():
@@ -201,9 +210,7 @@ def require_permission(
                     if "sc:Dataset" in n.labels
                 ]
                 if not dataset_ids:
-                    raise HTTPException(
-                        status_code=404, detail=f"Node '{path_id}' not found."
-                    )
+                    raise ApiError(404, "NOT_FOUND", f"Node '{path_id}' not found.")
 
             # For dataset, we can retrieve the ID from the request path.
             # The only exception is for dataset creation
@@ -237,10 +244,7 @@ def require_permission(
                         if "sc:Dataset" in n.labels
                     ]
                     if not dataset_ids:
-                        raise HTTPException(
-                            status_code=404,
-                            detail=f"AnalyticalPattern '{path_id}' not found.",
-                        )
+                        raise ApiError(404, "NOT_FOUND", f"AnalyticalPattern '{path_id}' not found.")
 
             # For Relationships, resolve the two linked datasets via the
             # relationship's HAS_TARGET edges. NotFoundError -> 404 via app handler.
@@ -274,10 +278,7 @@ def require_permission(
             # No dataset resolved => nothing to grant on. Guard explicitly:
             # all([]) is True, which would otherwise grant access.
             if not dataset_ids:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Forbidden: insufficient permissions or not a dataset id",
-                )
+                raise ApiError(403, "FORBIDDEN", "Forbidden: insufficient permissions or not a dataset id")
 
             check = all if require_all else any
             results = [await authorization.has_dataset_grant(token, action, ds_id)
@@ -285,9 +286,7 @@ def require_permission(
             allowed = check(results)
 
         if not allowed:
-            raise HTTPException(
-                status_code=403, detail="Forbidden: insufficient permissions or not a dataset id"
-            )
+            raise ApiError(403, "FORBIDDEN", "Forbidden: insufficient permissions or not a dataset id")
 
         return user
 
@@ -344,10 +343,7 @@ def require_browse_for_ap_creation():
             if "sc:Dataset" in n.labels
         ]
         if not dataset_ids:
-            raise HTTPException(
-                status_code=404,
-                detail="Referenced input dataset(s) not found.",
-            )
+            raise ApiError(404, "NOT_FOUND", "Referenced input dataset(s) not found.")
 
         with _gateway_errors():
             if await authorization.has_realm_roles(
@@ -363,10 +359,7 @@ def require_browse_for_ap_creation():
             allowed = all(results)
 
         if not allowed:
-            raise HTTPException(
-                status_code=403,
-                detail="Forbidden: cannot browse referenced dataset.",
-            )
+            raise ApiError(403, "FORBIDDEN", "Forbidden: cannot browse referenced dataset.")
         return user
 
     return _check
@@ -421,10 +414,7 @@ def require_dataset_write(get_dataset):
                     for ds_id in existing])
 
         if not allowed:
-            raise HTTPException(
-                status_code=403,
-                detail="Forbidden: cannot create or edit this dataset.",
-            )
+            raise ApiError(403, "FORBIDDEN", "Forbidden: cannot create or edit this dataset.")
         return user
 
     return _check
@@ -464,10 +454,7 @@ def require_admin():
             if not await authorization.has_realm_roles(
                 token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
             ):
-                raise HTTPException(
-                    status_code=403,
-                    detail="Forbidden: admin role required.",
-                )
+                raise ApiError(403, "FORBIDDEN", "Forbidden: admin role required.")
 
         return user
 

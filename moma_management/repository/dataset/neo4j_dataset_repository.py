@@ -4,10 +4,8 @@ from logging import getLogger
 from typing import List, Optional
 
 from neo4j import AsyncManagedTransaction, AsyncSession
-from pydantic import ValidationError as PydanticValidationError
 
 from moma_management.domain.dataset import Dataset
-from moma_management.domain.exceptions import RepositoryError
 from moma_management.domain.filters import DatasetFilter, DatasetSortField
 from moma_management.domain.generated.moma_schema import MoMaGraphModel
 from moma_management.repository.neo4j_pgson_mixin import Neo4jPgJsonMixin
@@ -103,14 +101,10 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
 
     async def create(self, dataset: Dataset) -> str:
         """Store a full PG-JSON graph (nodes + edges)."""
-        try:
-            await self._session.execute_write(
-                self._create_dataset_with_virtual_edges, dataset
-            )
-            return "success"
-        except Exception as e:
-            logger.error("Neo4j upload failed: %s", e)
-            return f"Error: {str(e)}"
+        await self._session.execute_write(
+            self._create_dataset_with_virtual_edges, dataset
+        )
+        return "success"
 
     async def delete(self, id: str) -> int:
         """
@@ -255,203 +249,195 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
         return [by_id[id_] for id_ in ids if id_ in by_id]
 
     async def list(self, criteria: DatasetFilter) -> List[Dataset]:
-        try:
-            t0 = time.monotonic()
+        t0 = time.monotonic()
 
-            skip = (criteria.page - 1) * criteria.pageSize
-            limit = criteria.pageSize
-            order = criteria.direction.value.upper()
+        skip = (criteria.page - 1) * criteria.pageSize
+        limit = criteria.pageSize
+        order = criteria.direction.value.upper()
 
-            def _order_expr(field: DatasetSortField) -> str:
-                if field.value == "datePublished":
-                    return f"n.`datePublished` {order}"
-                if field.value == "size":
-                    # Neo4j sorts a missing value first in DESC: "largest first"
-                    # would open on every dataset without a size.
-                    return f"n.`size` IS NULL, n.`size` {order}"
-                return f"n.`{field.value}` {order}"
+        def _order_expr(field: DatasetSortField) -> str:
+            if field.value == "datePublished":
+                return f"n.`datePublished` {order}"
+            if field.value == "size":
+                # Neo4j sorts a missing value first in DESC: "largest first"
+                # would open on every dataset without a size.
+                return f"n.`size` IS NULL, n.`size` {order}"
+            return f"n.`{field.value}` {order}"
 
-            like_query = Neo4jDatasetRepository.build_like_query(criteria.like)
+        like_query = Neo4jDatasetRepository.build_like_query(criteria.like)
 
-            if criteria.orderBy:
-                # The id breaks ties: rows with equal sort values have no
-                # defined order, so SKIP/LIMIT pages could overlap.
-                order_clause = ", ".join(
-                    [_order_expr(k) for k in criteria.orderBy] + ["n.id ASC"])
-            elif like_query:
-                order_clause = "score DESC, n.id ASC"
-            else:
-                order_clause = "n.id ASC"
+        if criteria.orderBy:
+            # The id breaks ties: rows with equal sort values have no
+            # defined order, so SKIP/LIMIT pages could overlap.
+            order_clause = ", ".join(
+                [_order_expr(k) for k in criteria.orderBy] + ["n.id ASC"])
+        elif like_query:
+            order_clause = "score DESC, n.id ASC"
+        else:
+            order_clause = "n.id ASC"
 
-            # A free-text search starts from the full-text index instead of
-            # scanning every dataset.
-            if like_query:
-                source = (
-                    f"CALL db.index.fulltext.queryNodes('{self._FULLTEXT_INDEX_NAME}', $like) "
-                    "YIELD node AS {alias}, score"
-                )
-            else:
-                source = "MATCH ({alias}:`sc:Dataset`)"
-
-            node_labels = [t.value for t in criteria.types]
-            mime_type_values = [mt.value for mt in criteria.mimeTypes]
-
-            filter_where = """(
-                $nodeIds = []
-                OR {alias}.id IN $nodeIds
-                OR EXISTS {{ MATCH (c)-[:VIRTUAL_BELONGS_TO]->({alias}) WHERE c.id IN $nodeIds }}
+        # A free-text search starts from the full-text index instead of
+        # scanning every dataset.
+        if like_query:
+            source = (
+                f"CALL db.index.fulltext.queryNodes('{self._FULLTEXT_INDEX_NAME}', $like) "
+                "YIELD node AS {alias}, score"
             )
-            AND ($publishedDateFrom IS NULL OR {alias}.datePublished >= $publishedDateFrom)
-            AND ($publishedDateTo IS NULL OR {alias}.datePublished <= $publishedDateTo)
-            AND ($status IS NULL OR {alias}.status = $status)
-            AND ($license IS NULL OR toLower({alias}.license) CONTAINS $license)
-            AND ($uploadedBy IS NULL OR {alias}.uploadedBy = $uploadedBy)
-            AND ($minSizeBytes IS NULL OR {alias}.size >= $minSizeBytes)
-            AND ($maxSizeBytes IS NULL OR {alias}.size <= $maxSizeBytes)
-            AND (
-                $fieldsOfScience = []
-                OR ANY(f IN {alias}.fieldOfScience WHERE toLower(f) IN $fieldsOfScience)
-            )
-            AND (
-                ($nodeLabels = [] AND $mimeTypeValues = [])
-                OR EXISTS {{
-                    MATCH path=({alias})-[*1..4]-(x)
-                    WHERE NONE(r IN relationships(path) WHERE type(r) IN $forbiddenEdges)
-                    AND (ANY(t IN $nodeLabels WHERE t IN labels(x)) OR x.encodingFormat IN $mimeTypeValues)
-                }}
-            )"""
+        else:
+            source = "MATCH ({alias}:`sc:Dataset`)"
 
-            base_params = dict(
-                nodeIds=criteria.nodeIds or [],
-                publishedDateFrom=criteria.publishedFrom.isoformat(
-                ) if criteria.publishedFrom else None,
-                publishedDateTo=criteria.publishedTo.isoformat() if criteria.publishedTo else None,
-                status=criteria.status.value if criteria.status is not None else None,
-                like=like_query,
-                license=(criteria.license or "").strip().lower() or None,
-                uploadedBy=criteria.uploadedBy,
-                minSizeBytes=criteria.minSizeBytes,
-                maxSizeBytes=criteria.maxSizeBytes,
-                fieldsOfScience=[f.lower() for f in criteria.fieldsOfScience],
-                nodeLabels=node_labels,
-                mimeTypeValues=mime_type_values,
-                forbiddenEdges=self.FORBIDDEN_EDGES,
-            )
+        node_labels = [t.value for t in criteria.types]
+        mime_type_values = [mt.value for mt in criteria.mimeTypes]
 
-            # ---------------- COUNT query ----------------
-            count_query = f"""//cypher
-            {source.format(alias="m")}
-            WHERE {filter_where.format(alias="m")}
-            RETURN count(DISTINCT m) AS total
-            """
+        filter_where = """(
+            $nodeIds = []
+            OR {alias}.id IN $nodeIds
+            OR EXISTS {{ MATCH (c)-[:VIRTUAL_BELONGS_TO]->({alias}) WHERE c.id IN $nodeIds }}
+        )
+        AND ($publishedDateFrom IS NULL OR {alias}.datePublished >= $publishedDateFrom)
+        AND ($publishedDateTo IS NULL OR {alias}.datePublished <= $publishedDateTo)
+        AND ($status IS NULL OR {alias}.status = $status)
+        AND ($license IS NULL OR toLower({alias}.license) CONTAINS $license)
+        AND ($uploadedBy IS NULL OR {alias}.uploadedBy = $uploadedBy)
+        AND ($minSizeBytes IS NULL OR {alias}.size >= $minSizeBytes)
+        AND ($maxSizeBytes IS NULL OR {alias}.size <= $maxSizeBytes)
+        AND (
+            $fieldsOfScience = []
+            OR ANY(f IN {alias}.fieldOfScience WHERE toLower(f) IN $fieldsOfScience)
+        )
+        AND (
+            ($nodeLabels = [] AND $mimeTypeValues = [])
+            OR EXISTS {{
+                MATCH path=({alias})-[*1..4]-(x)
+                WHERE NONE(r IN relationships(path) WHERE type(r) IN $forbiddenEdges)
+                AND (ANY(t IN $nodeLabels WHERE t IN labels(x)) OR x.encodingFormat IN $mimeTypeValues)
+            }}
+        )"""
 
-            t1 = time.monotonic()
+        base_params = dict(
+            nodeIds=criteria.nodeIds or [],
+            publishedDateFrom=criteria.publishedFrom.isoformat(
+            ) if criteria.publishedFrom else None,
+            publishedDateTo=criteria.publishedTo.isoformat() if criteria.publishedTo else None,
+            status=criteria.status.value if criteria.status is not None else None,
+            like=like_query,
+            license=(criteria.license or "").strip().lower() or None,
+            uploadedBy=criteria.uploadedBy,
+            minSizeBytes=criteria.minSizeBytes,
+            maxSizeBytes=criteria.maxSizeBytes,
+            fieldsOfScience=[f.lower() for f in criteria.fieldsOfScience],
+            nodeLabels=node_labels,
+            mimeTypeValues=mime_type_values,
+            forbiddenEdges=self.FORBIDDEN_EDGES,
+        )
 
-            count_result = await self._session.run(count_query, **base_params)
-            count_record = await count_result.single()
-            total: int = count_record["total"] if count_record else 0
+        # ---------------- COUNT query ----------------
+        count_query = f"""//cypher
+        {source.format(alias="m")}
+        WHERE {filter_where.format(alias="m")}
+        RETURN count(DISTINCT m) AS total
+        """
 
-            if total == 0 or skip >= total:
-                return {
-                    "datasets": [],
-                    "page": criteria.page,
-                    "pageSize": criteria.pageSize,
-                    "total": total,
-                }
+        t1 = time.monotonic()
 
-            # ---------------- PAGINATED IDs query ----------------
-            ids_query = f"""//cypher
-            {source.format(alias="n")}
-            WHERE {filter_where.format(alias="n")}
-            WITH n{", score" if like_query else ""}
-            ORDER BY {order_clause}
-            SKIP $skip LIMIT $limit
-            RETURN {{id: n.id, labels: labels(n), props: properties(n)}} AS root
-            """
+        count_result = await self._session.run(count_query, **base_params)
+        count_record = await count_result.single()
+        total: int = count_record["total"] if count_record else 0
 
-            ids_result = await self._session.run(
-                ids_query, **base_params, skip=skip, limit=limit
-            )
-            roots = [record["root"] async for record in ids_result]
-
-            t2 = time.monotonic()
-
-            # ---------------- FETCH SUBGRAPHS (SINGLE BATCH QUERY) ----------------
-            # Skipped when only root-node properties are asked for: the
-            # subgraphs would be dropped by the property filtering below.
-            prop_values = {p.value for p in criteria.properties}
-            include_subgraph = bool(
-                prop_values & {"distribution", "recordSet"})
-            if include_subgraph or not prop_values:
-                datasets = await self._get_batch([r["id"] for r in roots])
-            else:
-                datasets = [self._build_dataset_from_maps([r], []) for r in roots]
-
-            t3 = time.monotonic()
-
-            logger.info(
-                "Dataset list: filter+ids=%.3fs  subgraphs=%.3fs  total=%d",
-                t2 - t1, t3 - t2, len(datasets),
-            )
-
-            # ---------------- PROPERTY FILTERING ----------------
-            if criteria.properties:
-                scalar_props = prop_values - {"distribution", "recordSet"}
-
-                filtered = []
-                for ds in datasets:
-                    nodes = []
-                    for n in ds.nodes:
-                        if "sc:Dataset" in n.labels:
-                            filtered_props = {
-                                k: v for k, v in n.properties.items()
-                                if k in scalar_props
-                            }
-                            nodes.append(n.model_copy(
-                                update={"properties": filtered_props}))
-                        elif include_subgraph:
-                            nodes.append(n)
-                    edges = ds.edges if include_subgraph else None
-                    filtered.append(MoMaGraphModel(nodes=nodes, edges=edges))
-                datasets = filtered
-
+        if total == 0 or skip >= total:
             return {
-                "datasets": datasets,
+                "datasets": [],
                 "page": criteria.page,
                 "pageSize": criteria.pageSize,
                 "total": total,
             }
 
-        except Exception as e:
-            logger.error("Neo4j retrieve failed: %s", e)
-            return {"error": str(e)}
+        # ---------------- PAGINATED IDs query ----------------
+        ids_query = f"""//cypher
+        {source.format(alias="n")}
+        WHERE {filter_where.format(alias="n")}
+        WITH n{", score" if like_query else ""}
+        ORDER BY {order_clause}
+        SKIP $skip LIMIT $limit
+        RETURN {{id: n.id, labels: labels(n), props: properties(n)}} AS root
+        """
+
+        ids_result = await self._session.run(
+            ids_query, **base_params, skip=skip, limit=limit
+        )
+        roots = [record["root"] async for record in ids_result]
+
+        t2 = time.monotonic()
+
+        # ---------------- FETCH SUBGRAPHS (SINGLE BATCH QUERY) ----------------
+        # Skipped when only root-node properties are asked for: the
+        # subgraphs would be dropped by the property filtering below.
+        prop_values = {p.value for p in criteria.properties}
+        include_subgraph = bool(
+            prop_values & {"distribution", "recordSet"})
+        if include_subgraph or not prop_values:
+            datasets = await self._get_batch([r["id"] for r in roots])
+        else:
+            datasets = [self._build_dataset_from_maps([r], []) for r in roots]
+
+        t3 = time.monotonic()
+
+        logger.info(
+            "Dataset list: filter+ids=%.3fs  subgraphs=%.3fs  total=%d",
+            t2 - t1, t3 - t2, len(datasets),
+        )
+
+        # ---------------- PROPERTY FILTERING ----------------
+        if criteria.properties:
+            scalar_props = prop_values - {"distribution", "recordSet"}
+
+            filtered = []
+            for ds in datasets:
+                nodes = []
+                for n in ds.nodes:
+                    if "sc:Dataset" in n.labels:
+                        filtered_props = {
+                            k: v for k, v in n.properties.items()
+                            if k in scalar_props
+                        }
+                        nodes.append(n.model_copy(
+                            update={"properties": filtered_props}))
+                    elif include_subgraph:
+                        nodes.append(n)
+                edges = ds.edges if include_subgraph else None
+                filtered.append(MoMaGraphModel(nodes=nodes, edges=edges))
+            datasets = filtered
+
+        return {
+            "datasets": datasets,
+            "page": criteria.page,
+            "pageSize": criteria.pageSize,
+            "total": total,
+        }
+
 
     async def update(self, pg_json: Dataset) -> dict:
         """Update properties of existing nodes."""
-        try:
-            batch = [
-                {
-                    "id": node.id,
-                    "properties": self._sanitize_properties(node.properties)
-                }
-                for node in pg_json.nodes
-            ]
-
-            cypher_query = """
-                    UNWIND $batch AS row
-                    MATCH (n { id: row.id })
-                    SET n += row.properties
-                    RETURN count(n) AS updated
-                    """
-            result = await self._session.run(cypher_query, {"batch": batch})
-            record = await result.single()
-            return {
-                "status": "success",
-                "updated": record["updated"]
+        batch = [
+            {
+                "id": node.id,
+                "properties": self._sanitize_properties(node.properties)
             }
-        except Exception as e:
-            logger.error("Neo4j update failed: %s", e)
-            return {"error": str(e), "updated": "0"}
+            for node in pg_json.nodes
+        ]
+
+        cypher_query = """
+                UNWIND $batch AS row
+                MATCH (n { id: row.id })
+                SET n += row.properties
+                RETURN count(n) AS updated
+                """
+        result = await self._session.run(cypher_query, {"batch": batch})
+        record = await result.single()
+        return {
+            "status": "success",
+            "updated": record["updated"]
+        }
 
     @staticmethod
     def build_like_query(like: str | None) -> str | None:

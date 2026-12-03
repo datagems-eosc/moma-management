@@ -1,173 +1,81 @@
 # Status & Error Codes
 
-The MoMa Management API uses standard HTTP status codes to communicate the outcome of requests. All responses with error bodies use `application/json`.
-
-## Status codes
-
-| Code | Meaning | When it occurs |
-|---|---|---|
-| `200 OK` | Success | Request succeeded and a body is returned |
-| `201 Created` | Resource created | `POST /aps`, `POST /tasks` completed successfully |
-| `204 No Content` | Success (no body) | `DELETE /datasets/{id}`, `DELETE /aps/{id}` completed successfully |
-| `400 Bad Request` | Client error | Request body failed Pydantic validation |
-| `401 Unauthorized` | Authentication failure | Missing, expired, or invalid Bearer token |
-| `403 Forbidden` | Authorization failure | Token is valid but the caller lacks the required permission |
-| `404 Not Found` | Resource not found | Dataset, AP, task, or node with the given ID does not exist |
-| `409 Conflict` | Resource conflict | Dataset cannot be deleted because it is referenced by an AP; or a Dataset Relationship already exists for the given dataset pair |
-| `422 Unprocessable Entity` | Validation error | FastAPI request model validation failed (e.g. wrong query parameter type) |
-| `500 Internal Server Error` | Server error | Unexpected error during processing |
-| `502 Bad Gateway` | Upstream error | Permissions gateway returned an unexpected error or was unreachable |
+The MoMa Management API uses standard HTTP status codes. Every `4xx` and `5xx` response has a JSON body in the [DataGEMS common error format](https://github.com/datagems-eosc/dg-feature-tracking/issues/9).
 
 ## Error response format
 
-For `4xx` and `5xx` responses FastAPI returns a JSON body of the form:
-
 ```json
 {
-  "detail": "<human-readable description of the error>"
+  "source": "moma-management",
+  "code": "NOT_FOUND",
+  "visibility": "user",
+  "message": "Dataset '1b6d…' not found.",
+  "correlationId": "4f0c2a…",
+  "detail": "Dataset '1b6d…' not found."
 }
 ```
 
-For `422 Unprocessable Entity` (FastAPI input validation), the `detail` field is an array describing each validation failure:
+| Field | Meaning |
+|---|---|
+| `source` | Always `moma-management` |
+| `code` | Stable error code, listed below. Callers may build logic on it |
+| `visibility` | `user`: `message` is written for end users and the UI may show it. `system`: for integrators and operators; the UI shows a generic message |
+| `message` | Short description in English |
+| `context` | Optional details, e.g. `context.errors` for invalid input: `[{"field": "body.nodes", "message": "…"}]` |
+| `correlationId` | The request's `x-tracking-correlation` header (generated when absent). The full details, such as stack traces, are in the logs under this id |
+| `causes` | Errors of the services MoMa called, when one of them failed (see below) |
+| `detail` | The body field from before this format, kept for older clients: the same text as `message`, or FastAPI's list of field errors for `VALIDATION_ERROR` on the request |
+
+`POST /datasets/validate` and `POST /aps/validate` also keep their `valid` and `errors` fields on `422`.
+
+No error body contains stack traces, raw exception text, internal hosts or credentials.
+
+## Error codes
+
+| Code | HTTP status | Visibility | Meaning | What the caller can do |
+|---|---|---|---|---|
+| `VALIDATION_ERROR` | 422 | user | The request or the graph it carries is not valid: wrong field types, schema violations, unknown input nodes, semantic search without an embedder. `context.errors` lists the fields when known | Fix the request |
+| `CONVERSION_ERROR` | 422 | user | The Croissant profile could not be converted to a MoMa graph | Check that the profile is complete; the logs hold the reason |
+| `UNAUTHENTICATED` | 401 | user | No bearer token | Sign in and send the token |
+| `INVALID_TOKEN` | 401 | user | The token is invalid or expired | Sign in again |
+| `NO_PLATFORM_ROLE` | 403 | user | The token has none of the DataGEMS roles (`dg_user` or above) | Ask a platform administrator for access |
+| `FORBIDDEN` | 403 | user | The caller lacks the permission on the dataset(s) involved | Ask the dataset owner for access |
+| `NOT_FOUND` | 404 | user | The dataset, AP, evaluation, node, task, ML model or relationship does not exist, or is not accessible | Check the id |
+| `ROUTE_NOT_FOUND` | 404 | system | No such endpoint | Check the URL and the API version |
+| `METHOD_NOT_ALLOWED` | 405 | system | The endpoint does not support this HTTP method | Check the method |
+| `CONFLICT` | 409 | user | The operation conflicts with stored data, e.g. deleting a dataset an AP uses, or a second relationship for the same dataset pair | Remove the conflict first |
+| `PERMISSION_GATEWAY_FAILED` | 424 | system | The permission check failed because the DataGEMS gateway returned an error. `causes` holds that error | See `causes` |
+| `PERMISSION_GATEWAY_UNAVAILABLE` | 502 | system | The DataGEMS gateway could not be reached | Retry later; report the `correlationId` if it persists |
+| `IDENTITY_PROVIDER_UNAVAILABLE` | 502 | system | The token's signing keys could not be fetched from the identity provider (Keycloak) | Retry later; report the `correlationId` if it persists |
+| `TOKEN_EXCHANGE_FAILED` | 502 | system | The token exchange with the identity provider failed (only when token exchange is enabled) | Retry later |
+| `STORED_DATA_INVALID` | 500 | system | A stored graph does not match the MoMa schema | Report the `correlationId` |
+| `INTERNAL_ERROR` | 500 | system | Unexpected error, e.g. the graph database failed | Report the `correlationId` |
+| `HTTP_<status>` | any other | system | Another error raised by the web framework | Report the `correlationId` |
+
+## Errors of called services
+
+MoMa calls the DataGEMS gateway (`dg-app-api`) to check permissions. When the gateway answers with an error, MoMa returns `424 PERMISSION_GATEWAY_FAILED` and fills `causes`:
+
+- first, the gateway's error object with its `statusCode` added and without its own `causes`;
+- then the entries of the gateway's `causes`, unchanged.
+
+The last entry is the initial cause. If the gateway's body is not a valid error object, MoMa adds a generic entry with `code: UPSTREAM_ERROR` and `visibility: system` instead of copying the body.
 
 ```json
 {
-  "detail": [
+  "source": "moma-management",
+  "code": "PERMISSION_GATEWAY_FAILED",
+  "visibility": "system",
+  "message": "The permission check failed: the platform gateway returned an error.",
+  "correlationId": "4f0c2a…",
+  "causes": [
     {
-      "loc": ["body", "fieldName"],
-      "msg": "field required",
-      "type": "value_error.missing"
+      "statusCode": 500,
+      "source": "dg-app-api",
+      "code": 100,
+      "visibility": "system",
+      "message": "an unexpected system error occured"
     }
   ]
-}
-```
-
-## Authentication errors
-
-`401` responses are returned in the following situations:
-
-- The `Authorization` header is absent or does not start with `Bearer `.
-- The JWT signature is invalid or the token has expired.
-- Token validation raised an unexpected error.
-
-## Authorization errors
-
-`403` responses are returned when the authenticated user does not have the required action permission on the requested dataset, as determined by the external permissions gateway.
-
-`502` is returned when the permissions gateway is unavailable or returns an unexpected error.
-
-## Error Codes
-
-For unsucessful requests (other than 200 OK), there may be additional information that can and are provided to the caller. They should be considered as refinements of the error category that is defined through the respective HTTP Status Code of the response. The additional information is provided in both a system friendly error code as well as a user friendly message.
-
-The service exposes the following error codes, depending on the HTTP Status Code that will be returned:
-
-* System Error
-    * Code: 100
-    * Error: an unexpected system error occured
-* Forbidden
-    * Code": 101
-    * Error: insufficient rights
-* Model Validation
-    * Code: 102
-    * Error: validation error structured description
-* Unsupported Action
-    * Code: 103
-    * Error: request for unsupported action
-* Underpinning Service
-    * Code: 104
-    * Error: error communicating with underpinning service
-* Token Exchange
-    * Code: 105
-    * Error: error exchanging tokens for underpinning service
-* User Sync
-    * Code: 106
-    * Error: authorized user out of sync with internal registry
-* Concurrent Update Conflict
-    * Code: 107
-    * Error: there is an etag conflict for the item modifed with Id = X of Type = Y. please reload to get the latest changes
-* Immutable Item
-    * Code: 108
-    * Error: you are trying to modify an immutable item or property
-
-## Bad requests
-
-Specifically for the case of responses with status code 400 (Bad Request), with an error code 102 (Model Validation), the response message may include additional structured information on the kind of error that was identified.
-
-For example, if the caller is requesting a paged list of results without providing the ordering to be used and the service does not support default ordering, the response will be a 400 Bad Request with a payload as bellow
-
-```json
-{
-    "code": 102,
-    "error": "Validation Error",
-    "message": [
-        {
-            "Key": "Page",
-            "Value": [
-                "paging not supported without ordering"
-            ]
-        }
-    ]
-}
-```
-
-The "Key" binds directly to the request property that was problematic.
-
-In case the request had an array of objects and one of the properties within the array objects was failty, the key would indicate the specific failty object and property. So, if we try to update a User Collection providing also the links to the Datasets that is should contain but we do not provide the dataset id for the 4th item in the list (index 3), the response will look like the following:
-
-```json
-{
-    "code": 102,
-    "error": "Validation Error",
-    "message": [
-        {
-            "Key": "UserDatasetCollections[3].DatasetId",
-            "Value": [
-                "DatasetId is required"
-            ]
-        }
-    ]
-}
-```
-
-## Failed Dependency
-
-When this status code is used, the service, in the process of serving the request, calls other services. One of its underpinning services did not operate as expected to complete the processing of the request sucessfuly. The response status code would be a 424 Failed Dependency with the needed code and error message. But it can also contain additional information about the underpinning service reported error. This way, the response will contain all the information that the service can provide, without needed to redefine all the possible error conditions of its underpinning services. Additionally, this gives the possibility to track the error stack across multiple services if needed. An example of such a case might be:
-
-```json
-{
-    "code": 104,
-    "error": "error communicating with underpinning service",
-    "message": {
-        "statusCode": 500,
-        "source": "the service name",
-        "correlationId": "log correlation identifier"
-    }
-}
-```
-
-The intend of propagating additional payload from the underpining service response in the payload is to assist in identifying issues that can be managed in the context of the request, not to provide general troubleshooting capabilities. For the later, the correlationId is included so that if reported additonal information can be retrieved from the logsm as covered in the relevant [Logging](logging.md) section. But in case the underpinning service response code is a 400 Bad Request, that means that this is something that the caller will need to be notified about as it may be something that can be fixed in the context of the request. So, in such cases, another example could be:
-
-```json
-{
-    "code": 104,
-    "error": "error communicating with underpinning service",
-    "message": {
-        "statusCode": 400,
-        "source": "the service name",
-        "correlationId": "log correlation identifier",
-        "payload": {
-          "code": 102,
-          "error": "Validation Error",
-          "message": [
-              {
-                  "Key": "Page",
-                  "Value": [
-                      "paging not supported without ordering"
-                  ]
-              }
-          ]
-        }
-    }
 }
 ```

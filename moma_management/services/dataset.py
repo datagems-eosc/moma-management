@@ -60,9 +60,10 @@ class DatasetService:
             mapping = safe_load(self._mapping_file.open("r"))
             dataset = croissant_to_pgjson(candidate, mapping)
         except Exception as e:
+            # The raw exception text stays in the logs: error bodies leave the platform.
             logger.exception("Croissant conversion failed")
             raise ConversionError(
-                f"Failed to convert Croissant profile: {e}") from e
+                "The Croissant profile could not be converted.") from e
 
         return self._parse(dataset)
 

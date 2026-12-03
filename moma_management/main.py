@@ -1,14 +1,15 @@
 import logging
 import os
-import time
 from os import getenv
 from pathlib import Path
 from tomllib import loads as loads_toml
-from uuid import uuid4
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from moma_management.api.v1.routes import router
 from moma_management.di import container_lifespan
@@ -20,6 +21,7 @@ from moma_management.domain.exceptions import (
     RepositoryError,
     ValidationError,
 )
+from moma_management.errors import ApiError, error_response
 from moma_management.logger import configure_logging
 from moma_management.middlewares.correlation_id_passtrough import (
     correlation_id_passtrough,
@@ -32,6 +34,8 @@ logger = logging.getLogger(__name__)
 pyproject = loads_toml(Path("pyproject.toml").read_text())
 project_version = pyproject["project"]["version"]
 ROOT_PATH = getenv("ROOT_PATH", "")
+
+_HTTP_CODES = {404: "ROUTE_NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
 
 
 app = FastAPI(
@@ -69,42 +73,63 @@ async def root():
 app.include_router(router, prefix="/api/v1")
 
 
+# Every error response uses the DataGEMS error format (moma_management/errors.py).
+# Unhandled exceptions are turned into a 500 by the correlation id middleware.
+
+@app.exception_handler(ApiError)
+async def api_error_handler(request: Request, exc: ApiError) -> JSONResponse:
+    return error_response(exc.status_code, exc.code, exc.message, exc.visibility,
+                          exc.context, exc.causes, headers=exc.headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    # Raised by the framework itself: unknown route, wrong method, ...
+    code = _HTTP_CODES.get(exc.status_code, f"HTTP_{exc.status_code}")
+    return error_response(exc.status_code, code, str(exc.detail), "system",
+                          headers=exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = [
+        {"field": ".".join(str(part) for part in e["loc"]), "message": e["msg"]}
+        for e in exc.errors()
+    ]
+    return error_response(422, "VALIDATION_ERROR", "The request is not valid.", "user",
+                          {"errors": errors}, detail=jsonable_encoder(exc.errors()))
+
+
 @app.exception_handler(NotFoundError)
 async def not_found_handler(request: Request, exc: NotFoundError) -> JSONResponse:
-    return JSONResponse(status_code=404, content={"detail": exc.message})
+    return error_response(404, "NOT_FOUND", exc.message, "user")
 
 
 @app.exception_handler(ConflictError)
 async def conflict_error_handler(request: Request, exc: ConflictError) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"detail": exc.message})
+    return error_response(409, "CONFLICT", exc.message, "user")
 
 
 @app.exception_handler(ConversionError)
 async def conversion_error_handler(request: Request, exc: ConversionError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": exc.message})
+    return error_response(422, "CONVERSION_ERROR", exc.message, "user")
 
 
 @app.exception_handler(ValidationError)
 async def validation_error_handler(request: Request, exc: ValidationError) -> JSONResponse:
-    return JSONResponse(status_code=422, content={"detail": exc.message})
+    return error_response(422, "VALIDATION_ERROR", exc.message, "user")
 
 
 @app.exception_handler(RepositoryError)
 async def repository_error_handler(request: Request, exc: RepositoryError) -> JSONResponse:
     logger.exception("Repository data integrity error")
-    return JSONResponse(status_code=500, content={"detail": "Internal data error: the stored resource is invalid."})
+    return error_response(500, "STORED_DATA_INVALID", "Internal data error: the stored resource is invalid.", "system")
 
 
 @app.exception_handler(MomaError)
 async def moma_error_handler(request: Request, exc: MomaError) -> JSONResponse:
     logger.exception("Unexpected domain error")
-    return JSONResponse(status_code=500, content={"detail": exc.message})
-
-
-@app.exception_handler(Exception)
-async def unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled exception")
-    return JSONResponse(status_code=500, content={"detail": "An unexpected error occurred."})
+    return error_response(500, "INTERNAL_ERROR", "An unexpected error occurred.", "system")
 
 
 ########################

@@ -56,20 +56,16 @@ class Neo4jMlModelRepository(Neo4jPgJsonMixin, MlModelRepository):
 
     async def update(self, node: Node) -> dict:
         """Update properties of an existing ML_Model node."""
-        try:
-            props = self._sanitize_properties(node.properties)
-            query = """//cypher
-                MATCH (n:ML_Model {id: $nodeId})
-                SET n += $props
-                RETURN count(n) AS updated
-            """
-            result = await self._session.run(query, nodeId=str(node.id), props=props)
-            record = await result.single()
-            updated = record["updated"] if record else 0
-            return {"status": "success", "updated": updated}
-        except Exception as e:
-            logger.error("Neo4j ML_Model update failed: %s", e)
-            return {"error": str(e), "updated": 0}
+        props = self._sanitize_properties(node.properties)
+        query = """//cypher
+            MATCH (n:ML_Model {id: $nodeId})
+            SET n += $props
+            RETURN count(n) AS updated
+        """
+        result = await self._session.run(query, nodeId=str(node.id), props=props)
+        record = await result.single()
+        updated = record["updated"] if record else 0
+        return {"status": "success", "updated": updated}
 
     async def delete(self, ml_model_id: str) -> int:
         """Delete an ML_Model node by ID. Returns 1 on success, 0 if not found."""

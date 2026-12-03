@@ -2,7 +2,8 @@ from uuid import uuid4
 
 import structlog
 from fastapi import Request
-from starlette.responses import JSONResponse
+
+from moma_management.errors import error_response
 
 logger = structlog.get_logger(__name__)
 
@@ -21,9 +22,11 @@ async def correlation_id_passtrough(request: Request, call_next):
 
     try:
         response = await call_next(request)
-    except Exception as e:
+    except Exception:
+        # The details stay in the logs: error bodies leave the platform.
         logger.exception("Unhandled exception during request processing")
-        response = JSONResponse(status_code=500, content={"detail": str(e)})
+        response = error_response(
+            500, "INTERNAL_ERROR", "An unexpected error occurred.", "system")
 
     response.headers["x-tracking-correlation"] = correlation_id
     return response
