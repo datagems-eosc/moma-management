@@ -23,8 +23,8 @@ Dataset:
     doi: doi
     uploadedBy: uploadedBy
     archivedAt: archivedAt
-    contentSizeBytes: contentSizeBytes
-    encodingFormats: encodingFormats
+    size: size.value
+    encodingFormat: encodingFormat
 
   children:
     distribution: Distribution

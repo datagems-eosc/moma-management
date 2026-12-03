@@ -556,12 +556,12 @@ class TestListMethod:
 # --------------
 # ds-alpha  name="Climate Observations"  headline="Daily weather stations"
 #           keywords=[meteorology, temperature]  license=CC-BY-4.0
-#           uploadedBy=user-1  contentSizeBytes=50 MB
+#           uploadedBy=user-1  size=50 MB
 #           fieldOfScience=[Earth sciences]  datePublished=2024-01-15
 #           description mentions "Europe"
 # ds-beta   name="Genome Atlas"  headline="Human genomics reference"
 #           keywords=[biology, dna]  license=MIT  uploadedBy=user-2
-#           contentSizeBytes=200 MB
+#           size=200 MB
 #           fieldOfScience=[Biological sciences, Health sciences]
 #           datePublished=2024-06-01
 #           description mentions "climate" and "C++"
@@ -601,7 +601,7 @@ async def search_repository(
                 keywords=["meteorology", "temperature"],
                 license="CC-BY-4.0",
                 uploadedBy="user-1",
-                contentSizeBytes=50_000_000,
+                size=50_000_000,
                 fieldOfScience=["Earth sciences"],
                 datePublished="2024-01-15",
                 status="ready",
@@ -614,7 +614,7 @@ async def search_repository(
                 keywords=["biology", "dna"],
                 license="MIT",
                 uploadedBy="user-2",
-                contentSizeBytes=200_000_000,
+                size=200_000_000,
                 fieldOfScience=["Biological sciences", "Health sciences"],
                 datePublished="2024-06-01",
                 status="ready",
@@ -846,6 +846,17 @@ class TestMetadataSearch:
         """ds-gamma has no size, so no size bound ever returns it."""
         result = await _list(search_repository, **bounds)
         assert set(self._ids(result)) == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("direction, expected", [
+        (SortDirection.ASC, [DS_ALPHA_ID, DS_BETA_ID, DS_GAMMA_ID]),
+        (SortDirection.DESC, [DS_BETA_ID, DS_ALPHA_ID, DS_GAMMA_ID]),
+    ])
+    async def test_order_by_size_puts_datasets_without_size_last(
+            self, search_repository, direction, expected):
+        result = await _list(search_repository,
+                             orderBy=[DatasetSortField.SIZE], direction=direction)
+        assert self._ids(result) == expected
 
     @pytest.mark.asyncio
     async def test_all_metadata_filters_combined(self, search_repository):

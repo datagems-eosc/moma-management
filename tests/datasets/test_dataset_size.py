@@ -1,13 +1,12 @@
 """
-Unit tests for the Dataset `contentSizeBytes` and `encodingFormats` properties
-(issue #31).
+Unit tests for the Dataset `size` and `encodingFormat` properties (issue #31).
 
 No database is required — schema validation happens at construction time
 (Pydantic `@model_validator`, backed by the JSON Schema files).
 
-`contentSizeBytes` is a number of bytes, unlike the `contentSize` of a file
-node, which is a string carrying its unit ("154411 B"). The dataset list sorts
-and formats on the number, so a string must not slip through.
+`size` is a number of bytes, unlike the `contentSize` of a file node, which is
+a string carrying its unit ("154411 B"). The dataset list filters and sorts on
+the number, so a string must not slip through.
 """
 
 from uuid import uuid4
@@ -32,8 +31,8 @@ def _make_dataset(**properties) -> Dataset:
 
 def test_summary_properties_accepted():
     """The profiler's values parse: a byte count and a list of MIME types."""
-    ds = _make_dataset(contentSizeBytes=48213337,
-                       encodingFormats=["text/csv", "application/pdf"])
+    ds = _make_dataset(size=48213337,
+                       encodingFormat=["text/csv", "application/pdf"])
     assert ds is not None
 
 
@@ -42,14 +41,14 @@ def test_summary_properties_are_optional():
     assert _make_dataset() is not None
 
 
-@pytest.mark.parametrize("content_size_bytes", ["48213337", "154411 B", -1])
-def test_content_size_bytes_must_be_a_positive_number(content_size_bytes):
+@pytest.mark.parametrize("size", ["48213337", "154411 B", -1])
+def test_size_must_be_a_positive_number(size):
     """A string (even a numeric one) or a negative size must be rejected."""
     with pytest.raises(ValidationError):
-        _make_dataset(contentSizeBytes=content_size_bytes)
+        _make_dataset(size=size)
 
 
 def test_encoding_formats_rejects_duplicates():
     """The formats are a set: the profiler deduplicates before sending them."""
     with pytest.raises(ValidationError):
-        _make_dataset(encodingFormats=["text/csv", "text/csv"])
+        _make_dataset(encodingFormat=["text/csv", "text/csv"])

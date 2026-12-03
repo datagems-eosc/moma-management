@@ -47,6 +47,7 @@ class DatasetSortField(str, Enum):
     STATUS = "status"
     HEADLINE = "headline"
     UPLOADED_BY = "uploadedBy"
+    SIZE = "size"
 
 
 class SortDirection(str, Enum):

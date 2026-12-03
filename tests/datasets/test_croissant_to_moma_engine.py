@@ -297,8 +297,7 @@ _CONTEXT_TERM_DATASET_ATTRIBUTES = {
     "doi": "10.1234/abcd",
     "uploadedBy": "ADMIN",
     "archivedAt": "s3://bucket/ds-1",
-    "contentSizeBytes": 48213337,
-    "encodingFormats": ["text/csv", "application/pdf"],
+    "encodingFormat": ["text/csv", "application/pdf"],
 }
 
 
@@ -525,3 +524,22 @@ def test_recordset_reading_several_files_gets_no_variant(mapping_file: Path):
     props = next(n for n in result["nodes"] if n["id"] == "rs-1")["properties"]
 
     assert props == {"name": "joined"}
+
+
+def test_dataset_size_is_the_value_of_its_quantitative_value(mapping_file: Path):
+    """
+    The profile gives the size as a schema.org QuantitativeValue in bytes
+    (unitCode AD). MoMa stores only the number, so it can filter and sort on it.
+    """
+    mapping = yaml.safe_load(mapping_file.open("r"))
+    profile = {
+        "@id": "ds-1",
+        "@type": "sc:Dataset",
+        "name": "test",
+        "size": {"@type": "sc:QuantitativeValue", "value": 2114922, "unitCode": "AD"},
+    }
+
+    result = croissant_to_pgjson(profile, mapping)
+    props = next(n for n in result["nodes"] if n["id"] == "ds-1")["properties"]
+
+    assert props["size"] == 2114922

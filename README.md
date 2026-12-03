@@ -342,8 +342,8 @@ Note: when `PROFILING=true`, the profiling middleware replaces the normal respon
 | `license`       | `string`             | —       | License contains this text   |
 | `uploadedBy`    | `string`             | —       | Uploaded by this user id     |
 | `fieldsOfScience` | `string[]`         | `[]`    | Has any of these fields of science |
-| `minSizeBytes`  | `int ≥ 0`            | —       | `contentSizeBytes` lower bound |
-| `maxSizeBytes`  | `int ≥ 0`            | —       | `contentSizeBytes` upper bound |
+| `minSizeBytes`  | `int ≥ 0`            | —       | `size` lower bound, in bytes |
+| `maxSizeBytes`  | `int ≥ 0`            | —       | `size` upper bound, in bytes |
 | `page`          | `int ≥ 1`            | `1`     | Page number                  |
 | `pageSize`      | `1–100`              | `25`    | Items per page               |
 
@@ -355,7 +355,9 @@ Note: when `PROFILING=true`, the profiling middleware replaces the normal respon
 - Punctuation separates words and has no other meaning: `C++` searches for `c`.
 - Results are ordered by relevance, exact words first, unless `orderBy` is set.
 
-`license` is a case-insensitive substring match (`cc-by` finds `CC-BY-4.0`). `fieldsOfScience` is a case-insensitive match on the whole value of any entry of the dataset's `fieldOfScience`. `minSizeBytes` and `maxSizeBytes` are inclusive bounds in bytes on `contentSizeBytes`; a dataset without a size never matches them.
+`license` is a case-insensitive substring match (`cc-by` finds `CC-BY-4.0`). `fieldsOfScience` is a case-insensitive match on the whole value of any entry of the dataset's `fieldOfScience`. `minSizeBytes` and `maxSizeBytes` are inclusive bounds in bytes on the dataset `size`; a dataset without a size never matches them. `orderBy=size` lists datasets without a size last, in both directions.
+
+The dataset `size` and `encodingFormat` summarise its files: the total size in bytes and the distinct MIME types. They are written when the profile is ingested and never recomputed by MoMa: a dataset's files change only by profiling it again, which rewrites them together with these summaries, or by creating a new dataset. Filter on formats with `mimeTypes`, which reads the files themselves.
 
 ### Dataset Relationships (`/datasets/relationships`, `/datasets/{id}/relationships`)
 

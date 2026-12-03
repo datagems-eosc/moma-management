@@ -98,15 +98,15 @@
                     "type": "string",
                     "description": "Storage location of the archived dataset (e.g. S3 URI)"
                 },
-                "contentSizeBytes": {
+                "size": {
                     "type": [
                         "integer",
                         "null"
                     ],
                     "minimum": 0,
-                    "description": "Total size in bytes of the dataset's file distributions; absent when no file has a size"
+                    "description": "Total size of the dataset's files, in bytes (schema.org size, unitCode AD); absent when no file has a size"
                 },
-                "encodingFormats": {
+                "encodingFormat": {
                     "type": "array",
                     "items": {
                         "type": "string"

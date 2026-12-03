@@ -265,13 +265,19 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
             def _order_expr(field: DatasetSortField) -> str:
                 if field.value == "datePublished":
                     return f"n.`datePublished` {order}"
+                if field.value == "size":
+                    # Neo4j sorts a missing value first in DESC: "largest first"
+                    # would open on every dataset without a size.
+                    return f"n.`size` IS NULL, n.`size` {order}"
                 return f"n.`{field.value}` {order}"
 
             like_query = Neo4jDatasetRepository.build_like_query(criteria.like)
 
             if criteria.orderBy:
+                # The id breaks ties: rows with equal sort values have no
+                # defined order, so SKIP/LIMIT pages could overlap.
                 order_clause = ", ".join(
-                    [_order_expr(k) for k in criteria.orderBy])
+                    [_order_expr(k) for k in criteria.orderBy] + ["n.id ASC"])
             elif like_query:
                 order_clause = "score DESC, n.id ASC"
             else:
@@ -300,8 +306,8 @@ class Neo4jDatasetRepository(Neo4jPgJsonMixin):
             AND ($status IS NULL OR {alias}.status = $status)
             AND ($license IS NULL OR toLower({alias}.license) CONTAINS $license)
             AND ($uploadedBy IS NULL OR {alias}.uploadedBy = $uploadedBy)
-            AND ($minSizeBytes IS NULL OR {alias}.contentSizeBytes >= $minSizeBytes)
-            AND ($maxSizeBytes IS NULL OR {alias}.contentSizeBytes <= $maxSizeBytes)
+            AND ($minSizeBytes IS NULL OR {alias}.size >= $minSizeBytes)
+            AND ($maxSizeBytes IS NULL OR {alias}.size <= $maxSizeBytes)
             AND (
                 $fieldsOfScience = []
                 OR ANY(f IN {alias}.fieldOfScience WHERE toLower(f) IN $fieldsOfScience)
