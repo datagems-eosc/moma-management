@@ -12,7 +12,8 @@ async def delete_ap(
     id: str,
     svc: AnalyticalPatternService = Depends(get_ap_service),
     _auth: Never = Depends(require_permission(
-        DatasetRole.BROWSE, id_type=IdType.AP, require_all=True)),
+        DatasetRole.BROWSE, id_type=IdType.AP, require_all=True,
+        admin_only_if_no_inputs=True)),
 ) -> None:
     """
     Delete an AnalyticalPattern by its root node ID.
@@ -22,6 +23,7 @@ async def delete_ap(
 
     **Required permission:** ``dg_ds-browse`` on **all** datasets referenced
     by the AP's ``input`` edges, or realm role ``dg_admin`` /
-    ``dg_dataset-curator``.
+    ``dg_dataset-curator`` / ``dg_system`` (realm role only when the AP has
+    no ``input`` edges).
     """
     await svc.delete(id)

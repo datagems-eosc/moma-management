@@ -1,4 +1,5 @@
 import logging
+from contextlib import contextmanager
 from enum import Enum
 from typing import AsyncGenerator, List, Optional
 
@@ -8,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 
 from moma_management.domain.analytical_pattern import AnalyticalPattern
+from moma_management.domain.dataset import Dataset
 from moma_management.domain.filters import DatasetFilter, DatasetProperty
 from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.services.analytical_pattern import AnalyticalPatternService
@@ -26,28 +28,39 @@ logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
+# Keycloak realm roles (token claim ``realm_access.roles``) that let a caller
+# use the platform at all. The gateway exposes the same roles with a GLOBAL_ prefix.
+PLATFORM_ROLES = {r.value.removeprefix("GLOBAL_") for r in RealmRole}
+
 
 def _authenticate(
     credentials: HTTPAuthorizationCredentials | None,
     authentication: Authentication,
 ) -> tuple[str, dict]:
-    """Validate bearer credentials and return (raw_token, JWT claims). Raises 401 on failure."""
+    """Validate bearer credentials and return (raw_token, JWT claims).
+
+    Raises 401 on an invalid token, 403 when the token carries no DataGEMS realm role.
+    """
     if credentials is None:
         raise HTTPException(status_code=401, detail="Not authenticated")
     token = credentials.credentials
     try:
         claims = authentication.validate(token)
-        structlog.contextvars.bind_contextvars(
-            UserId=claims.get("sub", ""),
-            ClientId=claims.get("azp", ""),
-        )
-        return token, claims
     except JWTError as exc:
         logger.warning("JWT validation failed: %s", exc)
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     except Exception:
         logger.exception("Unexpected error during token validation")
         raise HTTPException(status_code=401, detail="Token validation failed")
+
+    structlog.contextvars.bind_contextvars(
+        UserId=claims.get("sub", ""),
+        ClientId=claims.get("azp", ""),
+    )
+    if not PLATFORM_ROLES.intersection(claims.get("realm_access", {}).get("roles", [])):
+        raise HTTPException(
+            status_code=403, detail="Forbidden: no DataGEMS role")
+    return token, claims
 
 
 def _exchange(authentication: Authentication, token: str) -> str:
@@ -57,6 +70,21 @@ def _exchange(authentication: Authentication, token: str) -> str:
     except Exception:
         logger.exception("Token exchange failed")
         raise HTTPException(status_code=502, detail="Token exchange failed")
+
+
+@contextmanager
+def _gateway_errors():
+    """Turn permissions-gateway failures into HTTP errors."""
+    try:
+        yield
+    except UserError as exc:
+        logger.warning("Authorization failed: %s %s", exc.status_code, exc.text)
+        raise HTTPException(
+            status_code=exc.status_code, detail=f"Gateway error. {exc.text}")
+    except GatewayError:
+        raise HTTPException(
+            status_code=502,
+            detail="Permission gateway unavailable. Please see logs for details.")
 
 
 def require_authentication():
@@ -95,6 +123,7 @@ def require_permission(
     id_type: IdType = IdType.Dataset,
     require_all: bool = False,
     param_name: str = "id",
+    admin_only_if_no_inputs: bool = False,
 ):
     """Validate the caller's token and enforce *action*.
 
@@ -118,6 +147,10 @@ def require_permission(
 
     ``require_all``: when ``True``, the caller must hold *action* on **all**
     resolved datasets, not just one.
+
+    ``admin_only_if_no_inputs``: an AP without ``input`` edges has no dataset
+    to check, so anyone may access it by default. When ``True`` (for writes),
+    only admin/curator/system may.
     """
     from moma_management.di import (
         get_ap_service,
@@ -190,21 +223,24 @@ def require_permission(
                     if EdgeLabel.input in e.labels
                 ]
                 if not input_node_ids:
-                    # AP has no input constraint → no dataset to check, grant access
-                    return user
-                result = await dataset_svc.list(DatasetFilter(
-                    nodeIds=input_node_ids, properties=[DatasetProperty.ID]))
-                dataset_ids = [
-                    str(n.id)
-                    for d in result.get("datasets", [])
-                    for n in d.nodes
-                    if "sc:Dataset" in n.labels
-                ]
-                if not dataset_ids:
-                    raise HTTPException(
-                        status_code=404,
-                        detail=f"AnalyticalPattern '{path_id}' not found.",
-                    )
+                    # No dataset to check. Reads are open; for writes,
+                    # dataset_ids stays empty so only the realm roles below pass.
+                    if not admin_only_if_no_inputs:
+                        return user
+                else:
+                    result = await dataset_svc.list(DatasetFilter(
+                        nodeIds=input_node_ids, properties=[DatasetProperty.ID]))
+                    dataset_ids = [
+                        str(n.id)
+                        for d in result.get("datasets", [])
+                        for n in d.nodes
+                        if "sc:Dataset" in n.labels
+                    ]
+                    if not dataset_ids:
+                        raise HTTPException(
+                            status_code=404,
+                            detail=f"AnalyticalPattern '{path_id}' not found.",
+                        )
 
             # For Relationships, resolve the two linked datasets via the
             # relationship's HAS_TARGET edges. NotFoundError -> 404 via app handler.
@@ -220,7 +256,7 @@ def require_permission(
 
         # NOTE: This is kept but commented out in case we have to do the token exchange again
         # gw_token = _exchange(authentication, token)
-        try:
+        with _gateway_errors():
             # Short-circuit: if user holds admin/curator/system realm role,
             # they have permission on all datasets — skip per-dataset checks.
             if await authorization.has_realm_roles(
@@ -247,20 +283,6 @@ def require_permission(
             results = [await authorization.has_dataset_grant(token, action, ds_id)
                        for ds_id in dataset_ids]
             allowed = check(results)
-        except UserError as exc:
-            logger.warning(
-                "Authorization failed: %s %s: %s",
-                exc.status_code,
-                exc.text,
-            )
-            raise HTTPException(
-                status_code=exc.status_code, detail=f"Gateway error. {exc.text}"
-            )
-        except GatewayError:
-            raise HTTPException(
-                status_code=502,
-                detail="Permission gateway unavailable. Please see logs for details.",
-            )
 
         if not allowed:
             raise HTTPException(
@@ -327,7 +349,7 @@ def require_browse_for_ap_creation():
                 detail="Referenced input dataset(s) not found.",
             )
 
-        try:
+        with _gateway_errors():
             if await authorization.has_realm_roles(
                 token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
             ):
@@ -339,22 +361,69 @@ def require_browse_for_ap_creation():
                 token, DatasetRole.BROWSE, ds_id)
                 for ds_id in dataset_ids]
             allowed = all(results)
-        except UserError as exc:
-            logger.warning("Authorization failed: %s %s",
-                           exc.status_code, exc.text)
-            raise HTTPException(
-                status_code=exc.status_code, detail=f"Gateway error. {exc.text}"
-            )
-        except GatewayError:
-            raise HTTPException(
-                status_code=502,
-                detail="Permission gateway unavailable. Please see logs for details.",
-            )
 
         if not allowed:
             raise HTTPException(
                 status_code=403,
                 detail="Forbidden: cannot browse referenced dataset.",
+            )
+        return user
+
+    return _check
+
+
+def require_dataset_write(get_dataset):
+    """Check the caller may store the dataset returned by the *get_dataset* dependency.
+
+    Storing upserts nodes by id, so a payload can overwrite existing datasets.
+    A payload touching no existing dataset needs ``CREATE`` (admin, uploader or
+    system). Otherwise the caller needs ``dg_ds-edit`` on every dataset it
+    touches, or the admin, curator or system role.
+    """
+    from moma_management.di import get_authorization_service, get_dataset_service
+
+    async def _check(
+        # Authenticate before resolving (e.g. converting) the payload.
+        user: dict | None = Depends(require_authentication()),
+        dataset: Dataset = Depends(get_dataset),
+        credentials: HTTPAuthorizationCredentials | None = Depends(
+            bearer_scheme),
+        authorization: Optional[DatagemsAuthorizationService] = Depends(
+            get_authorization_service
+        ),
+        dataset_svc: DatasetService = Depends(get_dataset_service),
+    ) -> dict | None:
+        if user is None or authorization is None:
+            return user
+        token = credentials.credentials
+
+        result = await dataset_svc.list(DatasetFilter(
+            nodeIds=[str(n.id) for n in dataset.nodes],
+            properties=[DatasetProperty.ID], pageSize=100))
+        existing = [
+            str(n.id)
+            for d in result.get("datasets", [])
+            for n in d.nodes
+            if "sc:Dataset" in n.labels
+        ]
+        with _gateway_errors():
+            if not existing:
+                allowed = await authorization.has_dataset_permission(
+                    token, DatasetRole.CREATE, dataset.root_id)
+            elif await authorization.has_realm_roles(
+                token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
+            ):
+                allowed = True
+            else:
+                # Past one page we cannot check every dataset: refuse.
+                allowed = result.get("total", 0) <= len(existing) and all([
+                    await authorization.has_dataset_grant(token, DatasetRole.EDIT, ds_id)
+                    for ds_id in existing])
+
+        if not allowed:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: cannot create or edit this dataset.",
             )
         return user
 
@@ -391,7 +460,7 @@ def require_admin():
         if authorization is None:
             return user
 
-        try:
+        with _gateway_errors():
             if not await authorization.has_realm_roles(
                 token, [RealmRole.ADMIN, RealmRole.CURATOR, RealmRole.SYSTEM]
             ):
@@ -399,15 +468,6 @@ def require_admin():
                     status_code=403,
                     detail="Forbidden: admin role required.",
                 )
-        except GatewayError:
-            raise HTTPException(
-                status_code=502,
-                detail="Permission gateway unavailable. Please see logs for details.",
-            )
-        except UserError as exc:
-            raise HTTPException(
-                status_code=exc.status_code, detail=f"Gateway error. {exc.text}"
-            )
 
         return user
 
@@ -440,20 +500,7 @@ def get_allowed_datasets_ids() -> AsyncGenerator[List[str]]:
         if authorization is None:
             return None  # Authz disabled – RBAC disabled
 
-        try:
+        with _gateway_errors():
             return await authorization.get_browseable_dataset_ids(token)
-        except GatewayError:
-            raise HTTPException(
-                status_code=502, detail="Permission gateway unavailable"
-            )
-        except UserError as exc:
-            logger.warning(
-                "Authorization failed: %s %s: %s",
-                exc.status_code,
-                exc.text,
-            )
-            raise HTTPException(
-                status_code=exc.status_code, detail=f"Gateway error. {exc.text}"
-            )
 
     return _check

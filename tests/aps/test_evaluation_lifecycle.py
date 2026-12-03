@@ -167,3 +167,42 @@ async def test_delete_ap_with_evaluation_calls_repo_delete():
     await svc.delete(ap_id=str(ap.root.id))
 
     repo.delete.assert_called_once_with(str(ap.root.id))
+
+
+# ---------------------------------------------------------------------------
+# 6. DELETE /aps/{id}/evaluations/{evaluation_id} only deletes that AP's evaluation
+# ---------------------------------------------------------------------------
+
+
+async def _call_delete_endpoint(ap: AnalyticalPattern, evaluation_id: str) -> AsyncMock:
+    from moma_management.api.v1.analytical_patterns.evaluations.delete import (
+        delete_evaluation,
+    )
+    ap_svc, _ = _make_ap_service(ap)
+    node_repo = AsyncMock()
+    await delete_evaluation(
+        id=str(ap.root.id), evaluation_id=evaluation_id,
+        ap_svc=ap_svc, node_svc=NodeService(node_repo), _auth=None)
+    return node_repo
+
+
+@pytest.mark.asyncio
+async def test_delete_endpoint_deletes_evaluation_of_the_ap():
+    ap = _make_ap()
+    eval_id = str(uuid4())
+    ap.nodes.append(Node(id=eval_id, labels=["Evaluation", "SystemEvaluation"],
+                         properties={}))
+
+    node_repo = await _call_delete_endpoint(ap, eval_id)
+    node_repo.delete.assert_called_once_with(eval_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["other-evaluation", "operator"])
+async def test_delete_endpoint_refuses_nodes_outside_the_ap_evaluations(target: str):
+    """An evaluation of another AP, or a non-Evaluation node of this AP, is a 404."""
+    ap = _make_ap()
+    node_id = str(uuid4()) if target == "other-evaluation" else str(ap.nodes[1].id)
+
+    with pytest.raises(NotFoundError):
+        await _call_delete_endpoint(ap, node_id)

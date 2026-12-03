@@ -39,19 +39,25 @@ If token exchange is configured (`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OI
 
 This allows clients to use their user-level credentials while the service communicates with the gateway using application-scoped credentials.
 
+### Platform role
+
+Every authenticated request needs one of the realm roles `dg_user`, `dg_admin`, `dg_system`, `dg_dataset-curator` or `dg_dataset-uploader` in the token (`realm_access.roles`). Otherwise the service answers `403`.
+
 ### Action verification
 
-The following action verbs are checked per endpoint:
+The realm roles `dg_admin`, `dg_dataset-curator` and `dg_system` pass every dataset-level check below. The following action verbs are checked per endpoint:
 
 | Action | Endpoints |
 |---|---|
-| `CREATE` | `POST /datasets`, `POST /datasets/croissant` |
+| `CREATE` (realm role `dg_admin`, `dg_dataset-uploader` or `dg_system`) | `POST /datasets`, `POST /datasets/croissant` for a new dataset |
+| `EDIT` on every dataset the payload touches | `POST /datasets`, `POST /datasets/croissant` when the payload reuses node ids of stored datasets (e.g. adding a profile) |
 | `BROWSE` | `GET /datasets`, `GET /datasets/{id}`, `GET /nodes/{id}` |
-| `BROWSE` (on input datasets) | `POST /aps`, `GET /aps`, `GET /aps/{id}`, `DELETE /aps/{id}` |
+| `BROWSE` (on input datasets) | `POST /aps`, `GET /aps`, `GET /aps/{id}`, `POST /aps/{id}/evaluations` |
+| `BROWSE` (on input datasets); realm role only if the AP has no inputs | `DELETE /aps/{id}`, `DELETE /aps/{id}/evaluations/{evaluation_id}` |
 | `EDIT` | `PATCH /nodes/{id}` |
 | `DELETE` | `DELETE /datasets/{id}` |
-| authenticated only | `POST /tasks`, `GET /tasks/{id}/aps` |
-| none | `POST /datasets/convert`, `POST /datasets/validate`, `POST /aps/validate`, `GET /health` |
+| authenticated only | `POST /tasks`, `GET /tasks/{id}/aps`, `POST /datasets/convert`, `POST /datasets/validate`, `POST /aps/validate` |
+| none | `GET /health` |
 
 > **Note:** Authorization can be disabled for local development by leaving `PERMISSIONS_GATEWAY_URL` unset. A warning is logged at startup when running in this mode.
 

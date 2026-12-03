@@ -37,6 +37,8 @@ class RealmRole(str, Enum):
     CURATOR = "GLOBAL_dg_dataset-curator"
     # Reserved and assigned to system components
     SYSTEM = "GLOBAL_dg_system"
+    # Baseline role of every platform user
+    USER = "GLOBAL_dg_user"
 
 
 class GatewayError(Exception):

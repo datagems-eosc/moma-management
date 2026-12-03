@@ -612,7 +612,7 @@ The MoMa Management API supports optional JWT-based authentication and authoriza
 
 - **Authentication** – When `OIDC_ISSUER` is set, all endpoints require a valid Bearer token (JWT). Tokens are validated using RS256 signatures from the OIDC issuer's JWKS endpoint.
 - **Token Exchange** – If `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_EXCHANGE_SCOPE` are configured, incoming tokens are exchanged for a scope-specific token to be used with the permissions gateway.
-- **Authorization** – When `PERMISSIONS_GATEWAY_URL` is set, the service queries the gateway to verify the caller's permission for each operation. Dataset endpoints check `CREATE`, `BROWSE`, `DELETE`, or `EDIT` grants. AP endpoints require `BROWSE` on the referenced input datasets. Task endpoints require authentication only (no RBAC). Validate and convert endpoints are public.
+- **Authorization** – When `PERMISSIONS_GATEWAY_URL` is set, the service queries the gateway to verify the caller's permission for each operation. Every authenticated caller needs a DataGEMS realm role (`dg_user` or above). Dataset endpoints check `CREATE`, `BROWSE`, `DELETE`, or `EDIT` grants; writing over an existing dataset needs `EDIT`. AP endpoints require `BROWSE` on the referenced input datasets; deleting an AP without inputs, or one of its evaluations, needs an admin, curator or system role. Task, validate and convert endpoints require authentication only (no RBAC).
 
 **Development mode:** Leave `OIDC_ISSUER` and `PERMISSIONS_GATEWAY_URL` unset to disable both authentication and authorization (useful for local testing).
 
