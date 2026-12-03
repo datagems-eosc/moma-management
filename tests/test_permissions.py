@@ -17,10 +17,10 @@ from moma_management.middlewares.auth import (
     ap_create_access,
     browseable_dataset_ids,
     dataset_access,
-    dataset_write_access,
     get_caller,
     node_access,
     relationship_access,
+    require_dataset_write,
     require_grant,
     require_privileged,
 )
@@ -241,13 +241,12 @@ async def test_browseable_dataset_ids():
 
 
 # ---------------------------------------------------------------------------
-# dataset_write_access
+# require_dataset_write
 # ---------------------------------------------------------------------------
 
 async def _write(caller, authz, stored: tuple[str, ...]):
     payload = MagicMock(nodes=[MagicMock(id="new-root")])
-    return await dataset_write_access(lambda: None)(
-        caller=caller, dataset=payload, authz=authz, datasets=_datasets(*stored))
+    return await require_dataset_write(caller, authz, _datasets(*stored), payload)
 
 
 @pytest.mark.asyncio

@@ -1,24 +1,19 @@
-from typing import Any, Dict, Never
+from typing import Any, Dict
 
 from fastapi import Depends
 
-from moma_management.di import get_dataset_service
+from moma_management.di import get_authorization_service, get_dataset_service
 from moma_management.domain.dataset import Dataset
-from moma_management.middlewares.auth import dataset_write_access
+from moma_management.middlewares.auth import Caller, get_caller, require_dataset_write
+from moma_management.services.authorization import DatagemsAuthorizationService
 from moma_management.services.dataset import DatasetService
 
 
-def _converted(
-    input_data: Dict[str, Any],
-    svc: DatasetService = Depends(get_dataset_service),
-) -> Dataset:
-    return svc.convert(input_data)
-
-
 async def ingest_profile(
-    # Auth first: FastAPI resolves dependencies in order, and conversion is costly.
-    _auth: Never = Depends(dataset_write_access(_converted)),
-    dataset: Dataset = Depends(_converted),
+    input_data: Dict[str, Any],
+    # get_caller runs before the body: no conversion for an unauthenticated caller.
+    caller: Caller = Depends(get_caller),
+    authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
     svc: DatasetService = Depends(get_dataset_service),
 ) -> Dataset:
     """
@@ -31,4 +26,6 @@ async def ingest_profile(
     a light or heavy profile), `dg_ds-edit` on it, or realm role `dg_admin`,
     `dg_dataset-curator` or `dg_system`.
     """
+    dataset = svc.convert(input_data)
+    await require_dataset_write(caller, authz, svc, dataset)
     return await svc.create(dataset)

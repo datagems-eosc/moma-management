@@ -260,25 +260,22 @@ async def ap_create_access(
     await require_grant(caller, authz, DatasetRole.BROWSE, dataset_ids)
 
 
-def dataset_write_access(get_dataset):
-    """May the caller store the dataset given by the *get_dataset* dependency.
+async def require_dataset_write(
+    caller: Caller,
+    authz: DatagemsAuthorizationService | None,
+    datasets: DatasetService,
+    dataset: Dataset,
+) -> None:
+    """May the caller store *dataset*. Called by the create and ingest endpoints.
 
     Storing upserts nodes by id, so a payload can overwrite stored datasets:
     those need ``dg_ds-edit``. A payload touching no stored dataset is a new
     dataset: admin, uploader or system.
     """
-    async def check(
-        # Before get_dataset: authenticate before converting the payload.
-        caller: Caller = Depends(get_caller),
-        dataset: Dataset = Depends(get_dataset),
-        authz: DatagemsAuthorizationService | None = Depends(get_authorization_service),
-        datasets: DatasetService = Depends(get_dataset_service),
-    ) -> None:
-        if _checks_off(caller, authz):
-            return
-        stored = await datasets.dataset_ids_of([str(n.id) for n in dataset.nodes])
-        if stored:
-            await require_grant(caller, authz, DatasetRole.EDIT, stored)
-        elif not caller.roles & CREATORS:
-            raise ApiError(403, "FORBIDDEN", "Forbidden: uploader role required.")
-    return check
+    if _checks_off(caller, authz):
+        return
+    stored = await datasets.dataset_ids_of([str(n.id) for n in dataset.nodes])
+    if stored:
+        await require_grant(caller, authz, DatasetRole.EDIT, stored)
+    elif not caller.roles & CREATORS:
+        raise ApiError(403, "FORBIDDEN", "Forbidden: uploader role required.")
