@@ -440,7 +440,7 @@ RBAC and lifecycle rules:
 
 | Method | Path      | Description                             |
 | ------ | --------- | --------------------------------------- |
-| `GET`  | `/health` | Returns `200 OK` when the service is up |
+| `GET`  | `/health` | Returns `200 OK` and the running version (release tag) when the service is up |
 
 ## Project Structure
 

@@ -30,6 +30,10 @@ CMD [ "uv", "run", "pytest" ]
 # Actual production image
 FROM builder AS prod
 
+# Release tag, shown by /health and the OpenAPI document
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
+
 RUN uv sync --frozen
 
 CMD [ "uv", "run", "opentelemetry-instrument", "python", "moma_management/main.py" ]

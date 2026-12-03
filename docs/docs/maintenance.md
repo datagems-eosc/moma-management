@@ -4,7 +4,7 @@ The service is part of the DataGEMS platform, following the DataGEMS release and
 
 ## Healthchecks
 
-The service exposes a `/health` endpoint that returns `200 OK` when the service is running. This endpoint does not require authentication and can be used by load balancers, orchestrators, or monitoring systems as a liveness probe.
+The service exposes a `/health` endpoint that returns `200 OK` when the service is running, with the running version: `{"status": "healthy", "version": "v2.23.0"}`. The version is the release tag the image was built from (`dev` for local builds). This endpoint does not require authentication and can be used by load balancers, orchestrators, or monitoring systems as a liveness probe.
 
 ## Versions & Updates
 

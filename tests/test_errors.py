@@ -142,3 +142,8 @@ async def test_failed_neo4j_write_is_raised_not_returned():
     session.execute_write = AsyncMock(side_effect=ServiceUnavailable("down"))
     with pytest.raises(ServiceUnavailable):
         await Neo4jDatasetRepository(session).create(MagicMock())
+
+
+def test_health_reports_the_version(client):
+    body = client.get("/api/v1/health").json()
+    assert body == {"status": "healthy", "version": "dev"}

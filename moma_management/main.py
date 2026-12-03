@@ -1,8 +1,6 @@
 import logging
 import os
 from os import getenv
-from pathlib import Path
-from tomllib import loads as loads_toml
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -11,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from moma_management.api.v1.health import APP_VERSION
 from moma_management.api.v1.routes import router
 from moma_management.di import container_lifespan
 from moma_management.domain.exceptions import (
@@ -31,8 +30,6 @@ from moma_management.middlewares.profiling import profile_request
 configure_logging()
 logger = logging.getLogger(__name__)
 
-pyproject = loads_toml(Path("pyproject.toml").read_text())
-project_version = pyproject["project"]["version"]
 ROOT_PATH = getenv("ROOT_PATH", "")
 
 _HTTP_CODES = {404: "ROUTE_NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}
@@ -46,7 +43,7 @@ app = FastAPI(
 REST API for ingesting, querying, and managing **MoMa** (Model of Models and Artifacts) graph datasets.
 """,
     lifespan=container_lifespan,
-    version=project_version,
+    version=APP_VERSION,
     root_path=ROOT_PATH,
     openapi_tags=[
         {

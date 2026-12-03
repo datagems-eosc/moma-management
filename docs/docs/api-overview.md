@@ -12,7 +12,7 @@ All request and response bodies use `application/json`. Clients must set the `Co
 
 ### Authentication
 
-All endpoints require a valid Bearer JWT in the `Authorization` header unless noted otherwise (validation, conversion, and health endpoints are public). See the [Security](security.md) page for details.
+All endpoints require a valid Bearer JWT in the `Authorization` header unless noted otherwise (only the health endpoint is public). See the [Security](security.md) page for details.
 
 ### Pagination
 
@@ -100,7 +100,7 @@ Business rules enforced at creation time:
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `GET` | `/health` | none | Liveness probe – returns `200 OK` if the service is up |
+| `GET` | `/health` | none | Liveness probe – returns `200 OK` with `{"status": "healthy", "version": "<release tag>"}` if the service is up |
 
 ## PG-JSON format
 
