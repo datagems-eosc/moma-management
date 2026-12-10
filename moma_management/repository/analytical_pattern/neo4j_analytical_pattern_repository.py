@@ -239,7 +239,9 @@ class Neo4jAnalyticalPatternRepository(Neo4jPgJsonMixin, AnalyticalPatternReposi
             MATCH (root:Analytical_Pattern {id: $ap_id})-[:consist_of]->(op:Operator)
             OPTIONAL MATCH (op)-[r:input|output]-(rt:ResultType)
             WHERE NOT rt:Data
-            RETURN rt, r
+            // `op` too: the driver fills an edge's end nodes only from nodes the record
+            // returns, and without it the operator end has no id and the edge is dropped.
+            RETURN op, rt, r
         """
         rt_result = await self._session.run(rt_query, ap_id=str(ap_id))
         async for record in rt_result:

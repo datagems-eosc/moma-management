@@ -339,6 +339,46 @@ async def test_evaluation_is_stored_and_read_back(ap_repository: Neo4jAnalytical
 
 
 @pytest.mark.asyncio
+async def test_a_result_type_between_two_operators_is_read_back_with_its_edges(
+    ap_repository: Neo4jAnalyticalPatternRepository,
+):
+    """A chained AP: op1 -output-> ResultType -input-> op2. The ResultType and both of
+    its edges, mappings included, must come back, or the AP is not connected."""
+    root, op1, op2, rt = (str(uuid4()) for _ in range(4))
+    mapping_out = {"to['sql_query']": "from['outputs']['sql_query']"}
+    mapping_in = {"to['inputs']['sql_query']": "from['sql_query']"}
+    ap = AnalyticalPattern(
+        nodes=[
+            Node(id=root, labels=["Analytical_Pattern"], properties={"name": "chain"}),
+            Node(id=op1, labels=["Operator"], properties={
+                "name": "first", "outputs": [{"name": "sql_query", "type": "string"}]}),
+            Node(id=op2, labels=["Operator"], properties={
+                "name": "second", "inputs": [{"name": "sql_query", "type": "string"}]}),
+            Node(id=rt, labels=["ResultType", "string"], properties={"name": "sql_query"}),
+        ],
+        edges=[
+            Edge(**{"from": root, "to": op1, "labels": ["consist_of"]}),
+            Edge(**{"from": root, "to": op2, "labels": ["consist_of"]}),
+            Edge(**{"from": op2, "to": op1, "labels": ["follows"]}),
+            Edge(**{"from": op1, "to": rt, "labels": ["output"],
+                    "properties": {"mapping": mapping_out}}),
+            Edge(**{"from": rt, "to": op2, "labels": ["input"],
+                    "properties": {"mapping": mapping_in}}),
+        ],
+    )
+    await ap_repository.create(ap)
+
+    retrieved = await ap_repository.get(root)
+
+    edges = {(str(e.from_), str(e.to), str(getattr(e.labels[0], "value", e.labels[0])))
+             for e in retrieved.edges}
+    assert (op1, rt, "output") in edges
+    assert (rt, op2, "input") in edges
+    # The response model checks connectivity: the read AP must pass it.
+    AnalyticalPattern.model_validate(retrieved.model_dump(by_alias=True, mode="json", warnings=False))
+
+
+@pytest.mark.asyncio
 async def test_get_nonexistent_returns_none(ap_repository: Neo4jAnalyticalPatternRepository):
     """get() must return None when the AP ID does not exist."""
     result = await ap_repository.get(str(uuid4()))
