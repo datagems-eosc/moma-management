@@ -2,12 +2,10 @@
 
 ### Breaking Changes
 
-- Datasets: the `sc:Dataset` properties of #31 follow schema.org. `contentSizeBytes` is now `size` (still a number of bytes, read from the profile's `size.value`) and `encodingFormats` is now `encodingFormat`. `GET /datasets?properties=contentSizeBytes` or `properties=encodingFormats` is rejected with a 422. Values already stored under the old names are not moved by MoMa: the profiler's backfill rewrites them.
-
 ### New Features
 
-- Datasets: `GET /datasets` sorts by size with `orderBy=size`. Datasets without a size come last, in both directions.
-
 ### Bug Fixes
+
+- Evaluations: `POST /aps/{id}/evaluations` stored nothing and answered 500 against a real Neo4j. The node's `type` and `executionId` reached the driver as an enum and a UUID, and the AP read back to append the Evaluation could not be stored again (its edges were never validated). Both are fixed; a storage test now runs the endpoint's path against Neo4j.
 
 ### Performance

@@ -175,9 +175,14 @@ class AnalyticalPatternService:
         eval_node = GraphNode.model_validate({
             "id": eval_id,
             "labels": ["Evaluation", type.value],
-            "properties": props.model_dump(by_alias=True, exclude_none=True),
+            # mode="json": Neo4j stores neither the `type` enum nor the UUID as is.
+            "properties": props.model_dump(by_alias=True, exclude_none=True, mode="json"),
         })
         ap = await self.get(ap_id)  # raises NotFoundError if AP is missing
+        # get() builds its models without validation (edge properties stay dicts,
+        # labels strings), which the repository cannot store back: validate first.
+        ap = AnalyticalPattern.model_validate(
+            ap.model_dump(by_alias=True, mode="json", warnings=False))
         ap.nodes.append(eval_node)
         ap.edges.append(Edge.model_validate({
             "from": ap.root.id,

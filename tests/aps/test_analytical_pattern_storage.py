@@ -6,6 +6,7 @@ Tests use uuid4() for node IDs so they are fully independent of each other.
 """
 
 from typing import AsyncGenerator
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -16,11 +17,15 @@ from testcontainers.neo4j import Neo4jContainer
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.generated.edges.edge_schema import Edge
+from moma_management.domain.generated.nodes.ap.evaluation_schema import (
+    Type as EvaluationType,
+)
 from moma_management.domain.generated.nodes.node_schema import Node
 from moma_management.repository.analytical_pattern import (
     Neo4jAnalyticalPatternRepository,
 )
 from moma_management.repository.dataset import Neo4jDatasetRepository
+from moma_management.services.analytical_pattern import AnalyticalPatternService
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -309,6 +314,28 @@ async def test_create_and_get(ap_repository: Neo4jAnalyticalPatternRepository):
     # Data node (linked via 'input') is excluded
     data_node = next(n for n in ap.nodes if "Data" in n.labels)
     assert str(data_node.id) not in retrieved_ids
+
+
+@pytest.mark.asyncio
+async def test_evaluation_is_stored_and_read_back(ap_repository: Neo4jAnalyticalPatternRepository):
+    """An Evaluation reaches Neo4j: its `type` enum and UUID are stored as strings."""
+    ap = _make_ap()
+    await ap_repository.create(ap)
+    svc = AnalyticalPatternService(ap_repository, AsyncMock())
+    execution_id = uuid4()
+
+    eval_id = await svc.add_evaluation(
+        ap_id=str(ap.root.id), type=EvaluationType.system_evaluation,
+        eval='{"duration_seconds": 3.4}', execution_id=execution_id,
+    )
+
+    retrieved = await ap_repository.get(str(ap.root.id), include_evaluations=True)
+    [evaluation] = [n for n in retrieved.nodes if str(n.id) == eval_id]
+    assert set(evaluation.labels) == {"Evaluation", "SystemEvaluation"}
+    props = evaluation.properties
+    assert props["executionId"] == str(execution_id)
+    assert props["type"] == "SystemEvaluation"
+    assert props["evaluation"] == '{"duration_seconds": 3.4}'
 
 
 @pytest.mark.asyncio

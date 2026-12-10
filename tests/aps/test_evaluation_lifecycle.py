@@ -107,15 +107,16 @@ async def test_add_eval_on_existing_ap_succeeds(eval_type: EvaluationType):
 
     # Repo was asked to persist the updated AP
     repo.create.assert_called_once()
+    stored = repo.create.call_args.args[0]
 
     # Evaluation node was appended with the right label
-    eval_nodes = [n for n in ap.nodes if "Evaluation" in n.labels]
+    eval_nodes = [n for n in stored.nodes if "Evaluation" in n.labels]
     assert len(eval_nodes) == 1
     assert eval_type.value in eval_nodes[0].labels
     assert str(eval_nodes[0].id) == eval_id
 
     # is_measured_by edge was appended
-    eval_edges = [e for e in ap.edges if EdgeLabel.is_measured_by in e.labels]
+    eval_edges = [e for e in stored.edges if EdgeLabel.is_measured_by in e.labels]
     assert len(eval_edges) == 1
     assert str(eval_edges[0].to) == eval_id
 

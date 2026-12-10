@@ -316,9 +316,11 @@ async def test_add_evaluation_persists_via_ap_repo():
     )
 
     ap_repo.get.assert_called_once_with("ap-123", include_evaluations=False)
-    ap_repo.create.assert_called_once_with(ap)
+    ap_repo.create.assert_called_once()
+    stored = ap_repo.create.call_args.args[0]
+    assert stored.root.id == ap.root.id
     assert isinstance(result, str)
-    eval_nodes = [n for n in ap.nodes if "Evaluation" in n.labels]
+    eval_nodes = [n for n in stored.nodes if "Evaluation" in n.labels]
     assert len(eval_nodes) == 1
     assert str(eval_nodes[0].properties["executionId"]) == str(execution_id)
 
@@ -339,7 +341,8 @@ async def test_add_evaluation_uses_provided_execution_id():
     )
 
     assert isinstance(result, str)
-    eval_nodes = [n for n in ap.nodes if "Evaluation" in n.labels]
+    stored = ap_repo.create.call_args.args[0]
+    eval_nodes = [n for n in stored.nodes if "Evaluation" in n.labels]
     assert len(eval_nodes) == 1
     assert str(eval_nodes[0].properties["executionId"]) == str(execution_id)
 
