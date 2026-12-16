@@ -8,7 +8,7 @@ from pydantic import ValidationError as PydanticValidationError
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.exceptions import NotFoundError, ValidationError
 from moma_management.domain.filters import AnalyticalPatternFilter, DatasetFilter
-from moma_management.domain.generated.edges.edge_schema import Edge, EdgeLabel
+from moma_management.domain.generated.edges.edge_schema import Edge
 from moma_management.domain.generated.moma_schema import MoMaGraphModel
 from moma_management.domain.generated.nodes.ap.evaluation_schema import (
     Type as EvaluationType,
@@ -50,20 +50,7 @@ class AnalyticalPatternService:
         Raises:
             ValidationError: if any input target does not belong to a known dataset.
         """
-        # Build a set of node IDs that are internal ResultType nodes (transient
-        # values between Operators).  Data nodes are also ResultType subtypes but
-        # they are persistent and DO need dataset-existence validation.
-        result_type_ids: set[str] = {
-            str(n.id)
-            for n in ap.nodes
-            if "ResultType" in (n.labels or []) and "Data" not in (n.labels or [])
-        }
-
-        input_node_ids = [
-            str(e.from_)
-            for e in (ap.edges or [])
-            if EdgeLabel.input in e.labels and str(e.from_) not in result_type_ids
-        ]
+        input_node_ids = ap.input_data_ids
 
         if input_node_ids:
             result = await self._dataset_service.list(

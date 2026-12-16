@@ -3,13 +3,14 @@
 The gateway and the services are mocked: these tests cover the decision logic.
 """
 from unittest.mock import AsyncMock, MagicMock
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from fastapi.security import HTTPAuthorizationCredentials
 from jose import JWTError
 
+from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.exceptions import NotFoundError
-from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.errors import ApiError
 from moma_management.middlewares.auth import (
     Caller,
@@ -47,9 +48,8 @@ def _datasets(*ids: str):
 
 
 def _ap(*input_ids: str):
-    edge = [MagicMock(to=i, labels=[EdgeLabel.input]) for i in input_ids]
     aps = MagicMock()
-    aps.get = AsyncMock(return_value=MagicMock(edges=edge))
+    aps.get = AsyncMock(return_value=MagicMock(input_data_ids=list(input_ids)))
     return aps
 
 
@@ -218,10 +218,57 @@ async def test_ap_whose_inputs_left_their_datasets_is_not_found():
 
 @pytest.mark.asyncio
 async def test_ap_creation_needs_browse_on_every_input_dataset():
-    candidate = MagicMock(edges=[MagicMock(to="n1", labels=[EdgeLabel.input])])
+    candidate = MagicMock(input_data_ids=["n1"])
     check = ap_create_access(candidate=candidate, caller=USER,
                              authz=_authz(False), datasets=_datasets("a"))
     assert await _status(check) == 403
+
+
+ROOT, NLQ, SQL, QUERY, TABLE = (str(uuid5(NAMESPACE_URL, n)) for n in ("root", "nlq", "sql", "query", "table"))
+
+
+def _text2sql_ap(reads_table: bool = False) -> AnalyticalPattern:
+    """NLQ -> ResultType -> SQL, as the DMM's text2sql pattern, optionally with the NLQ
+    operator reading TABLE from a dataset."""
+    nodes = [
+        {"id": ROOT, "labels": ["Analytical_Pattern"], "properties": {"name": "t2s"}},
+        {"id": NLQ, "labels": ["Operator"], "properties": {"name": "nlq"}},
+        {"id": SQL, "labels": ["Operator"], "properties": {"name": "sql"}},
+        {"id": QUERY, "labels": ["ResultType", "string"], "properties": {"name": "query"}},
+    ]
+    edges = [
+        {"from": ROOT, "to": NLQ, "labels": ["consist_of"]},
+        {"from": ROOT, "to": SQL, "labels": ["consist_of"]},
+        {"from": NLQ, "to": QUERY, "labels": ["output"]},
+        {"from": QUERY, "to": SQL, "labels": ["input"]},
+    ]
+    if reads_table:
+        nodes.append({"id": TABLE, "labels": ["Data"], "properties": {"name": "t"}})
+        edges.append({"from": TABLE, "to": NLQ, "labels": ["input"]})
+    return AnalyticalPattern.model_validate({"nodes": nodes, "edges": edges})
+
+
+def test_input_data_ids_are_the_data_an_ap_reads():
+    """The source of an input edge is the data; a ResultType passed between two
+    operators belongs to no dataset."""
+    assert _text2sql_ap().input_data_ids == []
+    assert _text2sql_ap(reads_table=True).input_data_ids == [TABLE]
+
+
+@pytest.mark.asyncio
+async def test_ap_creation_checks_the_datasets_of_its_data_not_its_operators():
+    datasets = _datasets("a")
+    await ap_create_access(candidate=_text2sql_ap(reads_table=True), caller=USER,
+                           authz=_authz(True), datasets=datasets)
+    datasets.dataset_ids_of.assert_awaited_once_with([TABLE])
+
+
+@pytest.mark.asyncio
+async def test_ap_chaining_operators_only_is_created_without_dataset_check():
+    datasets = _datasets()
+    await ap_create_access(candidate=_text2sql_ap(), caller=USER,
+                           authz=_authz(False), datasets=datasets)
+    datasets.dataset_ids_of.assert_not_awaited()
 
 
 @pytest.mark.asyncio

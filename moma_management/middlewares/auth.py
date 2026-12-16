@@ -33,7 +33,6 @@ from moma_management.di import (
 from moma_management.domain.analytical_pattern import AnalyticalPattern
 from moma_management.domain.dataset import Dataset
 from moma_management.domain.exceptions import NotFoundError
-from moma_management.domain.generated.edges.edge_schema import EdgeLabel
 from moma_management.errors import ApiError, upstream_causes
 from moma_management.services.analytical_pattern import AnalyticalPatternService
 from moma_management.services.authentication import Authentication
@@ -213,10 +212,6 @@ def relationship_access(level: DatasetRole):
     return check
 
 
-def _input_node_ids(ap: AnalyticalPattern) -> list[str]:
-    return [str(e.to) for e in (ap.edges or []) if EdgeLabel.input in e.labels]
-
-
 def ap_access(level: DatasetRole, *, every: bool = False, open_without_inputs: bool = True):
     """*level* on the datasets of the AP ``{id}``'s inputs.
 
@@ -232,7 +227,7 @@ def ap_access(level: DatasetRole, *, every: bool = False, open_without_inputs: b
     ) -> None:
         if _checks_off(caller, authz):
             return
-        inputs = _input_node_ids(await aps.get(id))  # 404 if missing
+        inputs = (await aps.get(id)).input_data_ids  # 404 if missing
         if not inputs:
             if not open_without_inputs:
                 await require_grant(caller, authz, level, [])
@@ -251,7 +246,7 @@ async def ap_create_access(
     datasets: DatasetService = Depends(get_dataset_service),
 ) -> None:
     """Browse on every dataset the new AP's inputs come from."""
-    inputs = _input_node_ids(candidate)
+    inputs = candidate.input_data_ids
     if _checks_off(caller, authz) or not inputs:
         return
     dataset_ids = await datasets.dataset_ids_of(inputs)

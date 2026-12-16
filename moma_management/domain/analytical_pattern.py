@@ -52,6 +52,17 @@ class AnalyticalPattern(MomaEntity):
         return next(n for n in self.nodes if self.__class__._root_label in n.labels)
 
     @property
+    def input_data_ids(self) -> List[str]:
+        """The nodes the AP reads from outside itself: the sources of its ``input``
+        edges (``Data`` -> ``Operator``), except the ``ResultType`` values one operator
+        passes to another, which belong to no dataset. These decide which datasets the
+        AP needs and who may use it."""
+        internal = {str(n.id) for n in self.nodes
+                    if "ResultType" in n.labels and "Data" not in n.labels}
+        return [str(e.from_) for e in self.edges or []
+                if EdgeLabel.input in e.labels and str(e.from_) not in internal]
+
+    @property
     def wiring(self) -> List[Wire]:
         """Every connection between two operators of the AP.
 
